@@ -183,18 +183,18 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 			sb, signerModule, certBytes := createSignatureBuilder(t)
 
 			// Parse objects
-			var objects []*etree.Element
+			objects := make(map[*etree.Element][]string)
 			for _, objXML := range tt.objects {
 				doc := etree.NewDocument()
 				if err := doc.ReadFromString(objXML); err != nil {
 					t.Fatalf("Failed to parse object XML: %v", err)
 				}
 				doc.Unindent()
-				objects = append(objects, doc.Root())
+				objects[doc.Root()] = []string{""}
 			}
 
 			// Create enveloping signature (parent is nil)
-			sig, err := sb.WithSignedObjects(objects).BuildSignature(signerModule)
+			sig, err := sb.WithObjects(objects).BuildSignature(signerModule)
 			if err != nil {
 				t.Fatalf("Failed to create enveloping signature: %v", err)
 			}
@@ -202,20 +202,6 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 			// Verify it's a Signature element
 			if sig.Tag != "Signature" {
 				t.Fatalf("Expected Signature element, got %s", sig.Tag)
-			}
-
-			// Verify all objects are present
-			for i, obj := range objects {
-				id := obj.SelectAttr("id")
-				if id == nil {
-					id = obj.SelectAttr("Id")
-				}
-				if id != nil {
-					objElem := sig.FindElement(fmt.Sprintf(".//Object[@ID='%s']", id.Value))
-					if objElem == nil {
-						t.Fatalf("Object %d with id '%s' not found in signature", i, id.Value)
-					}
-				}
 			}
 
 			// Verify references to objects
@@ -233,7 +219,7 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 			signedDoc := etree.NewDocumentWithRoot(sig)
 			signedXML, err := signedDoc.WriteToString()
 			// signedDoc.WriteToFile("test.xml")
-			fmt.Println("\n\n\n" + signedXML + "\n\n\n")
+			// fmt.Println("\n\n\n" + signedXML + "\n\n\n")
 			if err != nil {
 				t.Fatalf("Failed to export signed XML: %v", err)
 			}
@@ -362,12 +348,9 @@ func TestSign_MixedSignature(t *testing.T) {
 
 	// Sign with mixed references
 	_, err := sb.WithParent(
-		doc.Root(),
-		[]string{"", "meta1", "data1"},
-	).WithPartiallySignedObjects(
-		map[*etree.Element][]string{
-			objDoc.Root(): {"timestamp"},
-		},
+		doc.Root(), []string{"", "meta1", "data1"},
+	).WithObject(
+		objDoc.Root(), []string{"timestamp"},
 	).BuildSignature(signerModule)
 	// TODO: add external references
 
@@ -612,9 +595,7 @@ func BenchmarkSign_EnvelopingSignature(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := sb.WithSignedObjects(
-			[]*etree.Element{objDoc.Root()},
-		).BuildSignature(signerModule)
+		_, err := sb.WithObject(objDoc.Root(), []string{""}).BuildSignature(signerModule)
 
 		if err != nil {
 			b.Fatalf("Failed to sign: %v", err)

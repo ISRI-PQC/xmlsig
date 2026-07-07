@@ -4,7 +4,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"html"
+
+	"maps"
 	"slices"
 	"strconv"
 
@@ -120,13 +121,22 @@ func (b *XMLSignatureBuilder) WithObject(element *etree.Element, IDsToSign []str
 	return b
 }
 
+// Read docstring for WithObject first. This function is here for bulk loading the objects
+func (b *XMLSignatureBuilder) WithObjects(objects map[*etree.Element][]string) *XMLSignatureBuilder {
+	if b.objects == nil {
+		b.objects = make(map[*etree.Element][]string)
+	}
+
+	maps.Copy(b.objects, objects)
+	return b
+}
+
 func (b *XMLSignatureBuilder) WithExternalReferences(uris []string) *XMLSignatureBuilder {
 	b.externalReferences = make([]*etree.Element, len(uris))
 
 	for i, uri := range uris {
 		b.externalReferences[i] = b.buildExternalReference(uri)
 	}
-
 	return b
 }
 
@@ -175,16 +185,13 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 	parentElementsToSign := make([]*etree.Element, len(b.parentElementIDsToSign))
 	if b.parent != nil {
 		for i, e := range b.parentElementIDsToSign {
-			xpath := fmt.Sprintf(".//*[@%s='%s']", html.EscapeString(b.IdAttribute), html.EscapeString(e))
+			xpath := fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, (e))
 			if parentElementsToSign[i] = b.parent.FindElement(xpath); e != "" && parentElementsToSign[i] == nil {
 				return nil, fmt.Errorf("xmldsig: parent's element with key %s and value %s not found", b.IdAttribute, e)
 			}
 		}
 	}
 
-	// At this point, all objects might have their parents set from different XML document.
-	// If that's the case, let's extract all namespace declarations above objects, that the objects themselves might use
-	// note: implementation might not be working, not sure
 	i := 1
 	for e, IDsToSign := range b.objects {
 		if e == nil {
@@ -194,6 +201,9 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 		// copy the element so we don't modify the externally supplied *etree.Element
 		o := e.Copy()
 
+		// Objects might have their parents set from different XML document.
+		// If that's the case, let's extract all namespace declarations above objects, that the objects themselves might use
+		// note: implementation might not be working, not sure
 		if e.Parent() != nil {
 			// find all namespace declarations above object
 			parentContext, err := etreeutils.NSBuildParentContext(e)
@@ -228,7 +238,7 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 			}
 		}
 
-		// after that, put the object into <ds:Object> tag
+		// Put the object into <ds:Object> tag
 		obj := etree.NewElement(b.Prefix + ":" + spec.ObjectTag)
 		obj.AddChild(o)
 
@@ -243,6 +253,10 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 				return s == ""
 			})
 		}
+
+		// delete original element from object, replace it with our built copy
+		delete(b.objects, e)
+		b.objects[obj] = IDsToSign
 	}
 
 	// create signature
@@ -334,7 +348,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		var elementToReference *etree.Element
 
 		if currentID != "" {
-			elementToReference = b.parent.FindElement(fmt.Sprintf(".//*[@%s='%s']", html.EscapeString(b.IdAttribute), html.EscapeString(currentID)))
+			elementToReference = b.parent.FindElement(fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, currentID))
 			if elementToReference == nil {
 				return nil, fmt.Errorf("parent element not found: %s", currentID)
 			}
@@ -404,7 +418,8 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 
 	for object, IDs := range b.objects {
 		for _, currentID := range IDs {
-			elementToReference := object.FindElement(fmt.Sprintf(".//*[@%s='%s']", html.EscapeString(b.IdAttribute), html.EscapeString(currentID)))
+
+			elementToReference := object.FindElement(fmt.Sprintf(".//[@%s='%s']", b.IdAttribute, currentID))
 			if elementToReference == nil {
 				return nil, fmt.Errorf("element from object not found: %s", currentID)
 			}
