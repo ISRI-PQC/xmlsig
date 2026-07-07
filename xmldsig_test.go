@@ -14,6 +14,7 @@ import (
 
 	"cyber.ee/agile/xmlsig"
 	"github.com/beevik/etree"
+	dsig "github.com/lafriks/go-xmldsig/v2"
 )
 
 // Helper function to create test signing context
@@ -115,6 +116,7 @@ func TestSign_EnvelopedSignature(t *testing.T) {
 			// signedDoc.WriteToFile("test.xml")
 
 			signedXML, err := signedDoc.WriteToString()
+			// fmt.Println("\n\n\n" + signedXML)
 			if err != nil {
 				t.Fatalf("Failed to export signed XML: %v", err)
 			}
@@ -129,6 +131,17 @@ func TestSign_EnvelopedSignature(t *testing.T) {
 			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
 			if _, err := vc.Validate(validationDoc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
+			}
+
+			// Validate with external library
+			cert, _ := x509.ParseCertificate(certBytes)
+			ctx := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{
+				Roots: []*x509.Certificate{cert},
+			})
+
+			_, err = ctx.Validate(validationDoc.Root())
+			if err != nil {
+				t.Fatalf("Failed to validate signature with external library: %v", err)
 			}
 		})
 	}
@@ -220,7 +233,7 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 			signedDoc := etree.NewDocumentWithRoot(sig)
 			signedXML, err := signedDoc.WriteToString()
 			// signedDoc.WriteToFile("test.xml")
-			// fmt.Println(signedXML)
+			fmt.Println("\n\n\n" + signedXML + "\n\n\n")
 			if err != nil {
 				t.Fatalf("Failed to export signed XML: %v", err)
 			}
@@ -235,6 +248,17 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
 			if _, err := vc.Validate(validationDoc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
+			}
+
+			// Validate with external library
+			cert, _ := x509.ParseCertificate(certBytes)
+			ctx := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{
+				Roots: []*x509.Certificate{cert},
+			})
+
+			_, err = ctx.Validate(validationDoc.Root())
+			if err != nil {
+				t.Fatalf("Failed to validate signature with external library: %v", err)
 			}
 		})
 	}
@@ -300,7 +324,7 @@ func TestSign_DetachedSignature(t *testing.T) {
 			// signedDoc := etree.NewDocumentWithRoot(sig)
 			// signedXML, err := signedDoc.WriteToString()
 			// // signedDoc.WriteToFile("test.xml")
-			// // fmt.Println(signedXML)
+			// fmt.Println(signedXML)
 			// if err != nil {
 			// 	t.Fatalf("Failed to export signed XML: %v", err)
 			// }
@@ -340,7 +364,7 @@ func TestSign_MixedSignature(t *testing.T) {
 	_, err := sb.WithParent(
 		doc.Root(),
 		[]string{"", "meta1", "data1"},
-	).WithUnsignedObjects(
+	).WithPartiallySignedObjects(
 		map[*etree.Element][]string{
 			objDoc.Root(): {"timestamp"},
 		},

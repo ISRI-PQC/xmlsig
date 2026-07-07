@@ -130,7 +130,7 @@ func (m standardCryptoVerifierModule) verifySignedInfo(signedInfo, cert, sig []b
 	case spec.ECDSASHA384SignatureMethod:
 		certAlgo = x509.ECDSAWithSHA384
 	case spec.ECDSASHA512SignatureMethod:
-		certAlgo = x509.ECDSAWithSHA384
+		certAlgo = x509.ECDSAWithSHA512
 	default:
 		return errors.New("xmldsig: unknown XMLSignatureAlgorithmID")
 	}

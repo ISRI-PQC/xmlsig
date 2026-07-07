@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"maps"
 	"slices"
 	"strconv"
 
@@ -28,9 +27,7 @@ type XMLSignatureBuilder struct {
 	parent                 *etree.Element
 	parentElementIDsToSign []string
 
-	unsignedObjects map[*etree.Element][]string
-
-	signedObjects []*etree.Element
+	objects map[*etree.Element][]string
 
 	externalReferences []*etree.Element
 }
@@ -110,17 +107,16 @@ func (b *XMLSignatureBuilder) WithParent(parent *etree.Element, IDsToSign []stri
 	return b
 }
 
-// UnsignedObjects will be copied to the signature within the <ds:Object> tag, but not referenced in the signature as a whole.
-// Instead, use objects[el] = list-if-IDs to identify, which XML elements from these objects should be referenced.
-// Make sure the key of ID attribute is equal to b.IdAttribute.
-func (b *XMLSignatureBuilder) WithUnsignedObjects(objects map[*etree.Element][]string) *XMLSignatureBuilder {
-	b.unsignedObjects = objects
-	return b
-}
-
-// SignedObjects will be automatically given <ds:Object ID=xy> and referenced as a whole.
-func (b *XMLSignatureBuilder) WithSignedObjects(objects []*etree.Element) *XMLSignatureBuilder {
-	b.signedObjects = objects
+// - element will be copied into the signature within the generated <ds:Object> tag
+//
+// - IDsToSign specifies children of `element` which are supposed to be referenced (thus signed) in the signature
+//
+//   - "" empty string in the IDsToSign denotes that <ds:Object> should receive it's own ID and be signed as a whole
+func (b *XMLSignatureBuilder) WithObject(element *etree.Element, IDsToSign []string) *XMLSignatureBuilder {
+	if b.objects == nil {
+		b.objects = make(map[*etree.Element][]string)
+	}
+	b.objects[element] = IDsToSign
 	return b
 }
 
@@ -167,7 +163,7 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 		return nil, err
 	}
 
-	if len(b.parentElementIDsToSign) == 0 && len(b.unsignedObjects) == 0 && len(b.signedObjects) == 0 && len(b.externalReferences) == 0 {
+	if len(b.parentElementIDsToSign) == 0 && len(b.objects) == 0 && len(b.externalReferences) == 0 {
 		return nil, errors.New("xmldsig: no elements to sign")
 	}
 
@@ -181,7 +177,7 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 		for i, e := range b.parentElementIDsToSign {
 			xpath := fmt.Sprintf(".//*[@%s='%s']", html.EscapeString(b.IdAttribute), html.EscapeString(e))
 			if parentElementsToSign[i] = b.parent.FindElement(xpath); e != "" && parentElementsToSign[i] == nil {
-				return nil, fmt.Errorf("xmldsig: parent element with key %s and value %s not found", b.IdAttribute, e)
+				return nil, fmt.Errorf("xmldsig: parent's element with key %s and value %s not found", b.IdAttribute, e)
 			}
 		}
 	}
@@ -189,19 +185,23 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 	// At this point, all objects might have their parents set from different XML document.
 	// If that's the case, let's extract all namespace declarations above objects, that the objects themselves might use
 	// note: implementation might not be working, not sure
-	for _, o := range slices.Concat(slices.Collect(maps.Keys(b.unsignedObjects)), b.signedObjects) {
-		if o == nil {
+	i := 1
+	for e, IDsToSign := range b.objects {
+		if e == nil {
 			return nil, errors.New("xmldsig: all objects to sign must be non-nil")
 		}
 
-		if o.Parent() != nil {
+		// copy the element so we don't modify the externally supplied *etree.Element
+		o := e.Copy()
+
+		if e.Parent() != nil {
 			// find all namespace declarations above object
-			parentContext, err := etreeutils.NSBuildParentContext(o)
+			parentContext, err := etreeutils.NSBuildParentContext(e)
 			if err != nil {
 				return nil, fmt.Errorf("xmldsig: failed to build parent context for object: %w", err)
 			}
 
-			// recursively traverse object and its child elements and check, whether they use any prefixes declared above
+			// recursively traverse object and its child elements and check, whether they use any prefixes declared in parentContext
 			var findPrefixFunc func(el *etree.Element) []string
 
 			findPrefixFunc = func(el *etree.Element) (usedPrefixes []string) {
@@ -220,7 +220,7 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 				return usedPrefixes
 			}
 
-			usedPrefixes := findPrefixFunc(o)
+			usedPrefixes := findPrefixFunc(e)
 
 			// create xmlns declarations from above in case object uses them
 			for _, p := range usedPrefixes {
@@ -229,17 +229,20 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 		}
 
 		// after that, put the object into <ds:Object> tag
-		el := etree.NewElement(b.Prefix + ":" + spec.ObjectTag)
-		el.AddChild(o)
+		obj := etree.NewElement(b.Prefix + ":" + spec.ObjectTag)
+		obj.AddChild(o)
 
-		// o is a copy of a pointer to the original object
-		// so we need to dereference it to modify the value
-		*o = *el.Copy()
-	}
+		// if IDsToSign contains empty string, we need to add new ID
+		if slices.Contains(IDsToSign, "") {
+			obj.CreateAttr(b.IdAttribute, "obj"+strconv.Itoa(i))
+			IDsToSign = append(IDsToSign, "obj"+strconv.Itoa(i))
+			i += 1
 
-	// add IDs to signedObjects
-	for i, o := range b.signedObjects {
-		o.CreateAttr(b.IdAttribute, "obj"+strconv.Itoa(i))
+			// also remove the original empty string
+			IDsToSign = slices.DeleteFunc(IDsToSign, func(s string) bool {
+				return s == ""
+			})
+		}
 	}
 
 	// create signature
@@ -307,10 +310,7 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 		sig.AddChild(b.keyInfo)
 	}
 
-	for el := range b.unsignedObjects {
-		sig.AddChild(el)
-	}
-	for _, el := range b.signedObjects {
+	for el := range b.objects {
 		sig.AddChild(el)
 	}
 
@@ -402,7 +402,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 			SetText(base64.StdEncoding.EncodeToString(digest))
 	}
 
-	for object, IDs := range b.unsignedObjects {
+	for object, IDs := range b.objects {
 		for _, currentID := range IDs {
 			elementToReference := object.FindElement(fmt.Sprintf(".//*[@%s='%s']", html.EscapeString(b.IdAttribute), html.EscapeString(currentID)))
 			if elementToReference == nil {
@@ -448,7 +448,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 
 				// if parent is present, we need to also add namespaces from it, since Object will be child of Parent->Signature->Object
 				if b.parent != nil {
-					parentNSCtx, err := etreeutils.DefaultNSContext.SubContext(b.parent)
+					parentNSCtx, err := etreeutils.NSBuildParentContext(b.parent)
 					if err != nil {
 						return nil, fmt.Errorf("error building context: %w", err)
 					}
@@ -476,78 +476,6 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 			b.createNamespacedElement(referenceToAdd, spec.DigestValueTag).
 				SetText(base64.StdEncoding.EncodeToString(digest))
 		}
-	}
-
-	for i, o := range b.signedObjects {
-		objectToReference := o
-		currentID := "obj" + strconv.Itoa(i)
-
-		referenceToAdd := b.createNamespacedElement(signedInfo, spec.ReferenceTag)
-		referenceToAdd.CreateAttr(spec.URIAttr, "#"+currentID)
-
-		// /SignedInfo/Reference/Transforms
-		transforms := b.createNamespacedElement(referenceToAdd, spec.TransformsTag)
-
-		// if the current element to sign is the parent (that is supposed to receive signature as a child), add enveloped transform
-		b.createNamespacedElement(transforms, spec.TransformTag).
-			CreateAttr(spec.AlgorithmAttr, string(b.canonicalizer.Algorithm()))
-
-		// /SignedInfo/Reference/DigestMethod
-		b.createNamespacedElement(referenceToAdd, spec.DigestMethodTag).
-			CreateAttr(spec.AlgorithmAttr, b.digestMethod.String())
-
-		// /SignedInfo/Reference/DigestValue
-		objectToDigest := objectToReference.Copy()
-
-		if alg := b.canonicalizer.Algorithm(); alg == spec.CanonicalXML11AlgorithmId || alg == spec.CanonicalXML11WithCommentsAlgorithmId {
-			// When using xml-c14n11 (ie, non-exclusive canonicalization) the canonical form
-			// of the element must declare all namespaces that are in scope at it's final
-			// enveloped location in the document. In order to do that, we're going to construct
-			// a series of cascading NSContexts to capture namespace declarations:
-
-			// First get the context surrounding the element we are signing.
-			rootNSCtx, err := etreeutils.NSBuildParentContext(objectToReference)
-			if err != nil {
-				return nil, fmt.Errorf("error building context: %w", err)
-			}
-
-			// Then capture any declarations on the element itself.
-			elementNSCtx, err := rootNSCtx.SubContext(objectToReference)
-			if err != nil {
-				return nil, fmt.Errorf("error building context: %w", err)
-			}
-
-			// add it xmlns:ds namespace (because at this point, object is not a child of a signature)
-			elementNSCtx.Prefixes[b.Prefix] = spec.XmlDSigNamespace
-
-			// if parent is present, we need to also add namespaces from it, since Object will be child of Parent->Signature->Object
-			if b.parent != nil {
-				parentNSCtx, err := etreeutils.DefaultNSContext.SubContext(b.parent)
-				if err != nil {
-					return nil, fmt.Errorf("error building context: %w", err)
-				}
-
-				for key, value := range parentNSCtx.Prefixes {
-					if _, ok := elementNSCtx.Prefixes[key]; !ok {
-						elementNSCtx.Prefixes[key] = value
-					}
-				}
-			}
-
-			// Finally detatch the element in order to capture all of the namespace
-			// declarations in the scope we've constructed.
-			objectToDigest, err = etreeutils.NSDetatch(elementNSCtx, objectToReference)
-			if err != nil {
-				return nil, fmt.Errorf("error detatching element: %w", err)
-			}
-		}
-
-		digest, err := b.canonicalizeAndDigestElement(objectToDigest)
-		if err != nil {
-			return nil, fmt.Errorf("error digesting element: %w", err)
-		}
-		b.createNamespacedElement(referenceToAdd, spec.DigestValueTag).
-			SetText(base64.StdEncoding.EncodeToString(digest))
 	}
 
 	for _, ref := range b.externalReferences {
