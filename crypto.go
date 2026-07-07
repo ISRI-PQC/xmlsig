@@ -13,6 +13,8 @@ import (
 	"cyber.ee/agile/xmlsig/spec"
 )
 
+// === KEY INTERFACES TO IMPLEMENT ===
+
 type XMLSignatureSignerModule interface {
 	getXMLSignatureAlgorithmID() (algoId spec.XMLSignatureAlgorithmID, err error)
 	signSignedInfo(signedInfo []byte) (sig []byte, err error)
@@ -23,7 +25,10 @@ type XMLSignatureVerifierModule interface {
 	verifySignedInfo(signedInfo, cert, sig []byte, algoId spec.XMLSignatureAlgorithmID) error
 }
 
-// Implementation of XMLSignatureSignerModule using Go's standard crypto library
+// ===
+
+
+// === Implementation of XMLSignatureSignerModule using Go's standard crypto library ===
 type standardCryptoSignerModule struct {
 	signer   crypto.Signer
 	hashAlgo crypto.Hash
@@ -79,8 +84,10 @@ func (m standardCryptoSignerModule) signSignedInfo(signedInfo []byte) (sig []byt
 	// }
 	// return nil, errors.New("xmldsig: unknown crypto.Signer, implement it in xmldsig/crypto.go")
 }
+// ===
 
-// Implementation of XMLSignatureVerifierModule using Go's standard crypto library
+
+// === Implementation of XMLSignatureVerifierModule using Go's standard crypto library ===
 type standardCryptoVerifierModule struct {
 }
 
@@ -140,3 +147,4 @@ func (m standardCryptoVerifierModule) verifySignedInfo(signedInfo, cert, sig []b
 
 	return nil
 }
+// ===

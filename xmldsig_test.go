@@ -17,7 +17,7 @@ import (
 )
 
 // Helper function to create test signing context
-func createSignatureBuilder(t *testing.T) (*xmlsignatures.XMLSignatureBuilder, xmldsig.XMLSignatureSignerModule, []byte) {
+func createSignatureBuilder(t *testing.T) (*xmlsig.XMLSignatureBuilder, xmlsig.XMLSignatureSignerModule, []byte) {
 	sk, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("Failed to generate key pair: %v", err)
@@ -43,10 +43,10 @@ func createSignatureBuilder(t *testing.T) (*xmlsignatures.XMLSignatureBuilder, x
 		t.Fatalf("Failed to create certificate: %v", err)
 	}
 
-	b := xmldsig.NewXMLSignatureBuilder()
+	b := xmlsig.NewXMLSignatureBuilder()
 	b.WithCerts([][]byte{certBytes})
 
-	module, err := xmldsig.NewXMLSignatureSignerModule(sk, crypto.SHA256)
+	module, err := xmlsig.NewXMLSignatureSignerModule(sk, crypto.SHA256)
 	if err != nil {
 		t.Fatalf("Failed to create signer module: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestSign_EnvelopedSignature(t *testing.T) {
 			}
 
 			// Validate the signature
-			vc := xmldsig.NewDefaultValidationContext([][]byte{certBytes})
+			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
 			if _, err := vc.Validate(validationDoc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
@@ -232,7 +232,7 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 			}
 
 			// Validate the signature
-			vc := xmldsig.NewDefaultValidationContext([][]byte{certBytes})
+			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
 			if _, err := vc.Validate(validationDoc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
@@ -312,7 +312,7 @@ func TestSign_DetachedSignature(t *testing.T) {
 			// }
 
 			// // Validate the signature
-			// vc := xmldsig.NewDefaultValidationContext([][]byte{certBytes})
+			// vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
 			// if _, err := vc.Validate(validationDoc.Root()); err != nil {
 			// 	t.Fatalf("Failed to validate signature: %v", err)
 			// }
@@ -381,7 +381,7 @@ func TestSign_MixedSignature(t *testing.T) {
 	}
 
 	// Validate the signature
-	vc := xmldsig.NewDefaultValidationContext([][]byte{certBytes})
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
 	if _, err := vc.Validate(validationDoc.Root()); err != nil {
 		t.Fatalf("Failed to validate signature: %v", err)
 	}
@@ -444,7 +444,7 @@ func TestSign_NamespaceHandling(t *testing.T) {
 			}
 
 			// Validate the signature
-			vc := xmldsig.NewDefaultValidationContext([][]byte{certBytes})
+			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
 			if _, err := vc.Validate(doc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
@@ -487,7 +487,7 @@ func TestSign_SpecialCases(t *testing.T) {
 		}
 
 		// Validate the signature
-		vc := xmldsig.NewDefaultValidationContext([][]byte{certBytes})
+		vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
 		if _, err := vc.Validate(doc.Root()); err != nil {
 			t.Fatalf("Failed to validate signature: %v", err)
 		}
@@ -557,7 +557,7 @@ func TestSign_PerformanceWithLargeDocuments(t *testing.T) {
 	}
 
 	// Validate the signature
-	vc := xmldsig.NewDefaultValidationContext([][]byte{certBytes})
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
 	if _, err := vc.Validate(doc.Root()); err != nil {
 		t.Fatalf("Failed to validate signature: %v", err)
 	}
