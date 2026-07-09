@@ -183,18 +183,21 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 			sb, signerModule, certBytes := createSignatureBuilder(t)
 
 			// Parse objects
-			objects := make(map[*etree.Element][]string)
+			var objectEntries []xmlsig.ObjectEntry
 			for _, objXML := range tt.objects {
 				doc := etree.NewDocument()
 				if err := doc.ReadFromString(objXML); err != nil {
 					t.Fatalf("Failed to parse object XML: %v", err)
 				}
 				doc.Unindent()
-				objects[doc.Root()] = []string{""}
+				objectEntries = append(objectEntries, xmlsig.ObjectEntry{
+					Element:   doc.Root(),
+					IDsToSign: []string{""},
+				})
 			}
 
 			// Create enveloping signature (parent is nil)
-			sig, err := sb.WithObjects(objects).BuildSignature(signerModule)
+			sig, err := sb.WithObjects(objectEntries).BuildSignature(signerModule)
 			if err != nil {
 				t.Fatalf("Failed to create enveloping signature: %v", err)
 			}
@@ -211,8 +214,8 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 			}
 
 			refs := signedInfo.FindElements("./Reference")
-			if len(refs) != len(objects) {
-				t.Fatalf("Expected %d references, got %d", len(objects), len(refs))
+			if len(refs) != len(objectEntries) {
+				t.Fatalf("Expected %d references, got %d", len(objectEntries), len(refs))
 			}
 
 			// Export and re-import for validation

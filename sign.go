@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"maps"
 	"slices"
 	"strconv"
 
@@ -14,6 +13,11 @@ import (
 	"cyber.ee/agile/xmlsig/spec"
 	"github.com/beevik/etree"
 )
+
+type ObjectEntry struct {
+	Element   *etree.Element
+	IDsToSign []string
+}
 
 type XMLSignatureBuilder struct {
 	IdAttribute   string
@@ -28,7 +32,7 @@ type XMLSignatureBuilder struct {
 	parent                 *etree.Element
 	parentElementIDsToSign []string
 
-	objects map[*etree.Element][]string
+	objects []ObjectEntry
 
 	externalReferences []*etree.Element
 }
@@ -114,20 +118,13 @@ func (b *XMLSignatureBuilder) WithParent(parent *etree.Element, IDsToSign []stri
 //
 //   - "" empty string in the IDsToSign denotes that <ds:Object> should receive it's own ID and be signed as a whole
 func (b *XMLSignatureBuilder) WithObject(element *etree.Element, IDsToSign []string) *XMLSignatureBuilder {
-	if b.objects == nil {
-		b.objects = make(map[*etree.Element][]string)
-	}
-	b.objects[element] = IDsToSign
+	b.objects = append(b.objects, ObjectEntry{Element: element, IDsToSign: IDsToSign})
 	return b
 }
 
 // Read docstring for WithObject first. This function is here for bulk loading the objects
-func (b *XMLSignatureBuilder) WithObjects(objects map[*etree.Element][]string) *XMLSignatureBuilder {
-	if b.objects == nil {
-		b.objects = make(map[*etree.Element][]string)
-	}
-
-	maps.Copy(b.objects, objects)
+func (b *XMLSignatureBuilder) WithObjects(objects []ObjectEntry) *XMLSignatureBuilder {
+	b.objects = append(b.objects, objects...)
 	return b
 }
 
@@ -193,7 +190,10 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 	}
 
 	i := 1
-	for e, IDsToSign := range b.objects {
+	for idx, objEntry := range b.objects {
+		e := objEntry.Element
+		IDsToSign := objEntry.IDsToSign
+
 		if e == nil {
 			return nil, errors.New("xmldsig: all objects to sign must be non-nil")
 		}
@@ -254,9 +254,8 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 			})
 		}
 
-		// delete original element from object, replace it with our built copy
-		delete(b.objects, e)
-		b.objects[obj] = IDsToSign
+		// replace the entry in place
+		b.objects[idx] = ObjectEntry{Element: obj, IDsToSign: IDsToSign}
 	}
 
 	// create signature
@@ -324,8 +323,8 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 		sig.AddChild(b.keyInfo)
 	}
 
-	for el := range b.objects {
-		sig.AddChild(el)
+	for _, objEntry := range b.objects {
+		sig.AddChild(objEntry.Element)
 	}
 
 	return sig, nil
@@ -370,7 +369,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		// if the current element to sign is the parent (that is supposed to receive signature as a child), add enveloped transform
 		if elementToReference == b.parent {
 			b.createNamespacedElement(transforms, spec.TransformTag).
-				CreateAttr(spec.AlgorithmAttr, spec.EnvelopedSignatureAltorithmId.String())
+				CreateAttr(spec.AlgorithmAttr, spec.EnvelopedSignatureAlgorithmId.String())
 		}
 		b.createNamespacedElement(transforms, spec.TransformTag).
 			CreateAttr(spec.AlgorithmAttr, string(b.canonicalizer.Algorithm()))
@@ -416,7 +415,9 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 			SetText(base64.StdEncoding.EncodeToString(digest))
 	}
 
-	for object, IDs := range b.objects {
+	for _, objEntry := range b.objects {
+		object := objEntry.Element
+		IDs := objEntry.IDsToSign
 		for _, currentID := range IDs {
 
 			elementToReference := object.FindElement(fmt.Sprintf(".//[@%s='%s']", b.IdAttribute, currentID))
