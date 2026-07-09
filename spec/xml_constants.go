@@ -79,7 +79,7 @@ const (
 	CanonicalXML10AlgorithmId             XMLCanonicalizationAlgorithmID = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"
 	CanonicalXML10WithCommentsAlgorithmId XMLCanonicalizationAlgorithmID = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments"
 
-	EnvelopedSignatureAltorithmId XMLCanonicalizationAlgorithmID = "http://www.w3.org/2000/09/xmldsig#enveloped-signature"
+	EnvelopedSignatureAlgorithmId XMLCanonicalizationAlgorithmID = "http://www.w3.org/2000/09/xmldsig#enveloped-signature"
 )
 
 type XMLDigestAlgorithmID string

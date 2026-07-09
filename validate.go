@@ -73,7 +73,7 @@ func (ctx *ValidationContext) transform(
 		algo := transform.Algorithm
 
 		switch spec.XMLCanonicalizationAlgorithmID(algo) {
-		case spec.EnvelopedSignatureAltorithmId:
+		case spec.EnvelopedSignatureAlgorithmId:
 			el.RemoveChildAt(sig.UnderlyingElement().Index())
 
 		case spec.CanonicalXML10ExclusiveAlgorithmId:
