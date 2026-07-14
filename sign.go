@@ -469,16 +469,6 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 						return nil, fmt.Errorf("error building context: %w", err)
 					}
 
-					// Also capture b.parent's own namespace attributes, not just its ancestors'.
-					// Without this, a root element's own xmlns declarations (e.g. "xmlns:doc")
-					// would be missing from the namespace context used during signing, causing
-					// a digest mismatch with validation where the same xmlns is found via
-					// NSBuildParentContext walking the full signed document tree.
-					parentNSCtx, err = parentNSCtx.SubContext(b.parent)
-					if err != nil {
-						return nil, fmt.Errorf("error building context: %w", err)
-					}
-
 					for key, value := range parentNSCtx.Prefixes {
 						if _, ok := elementNSCtx.Prefixes[key]; !ok {
 							elementNSCtx.Prefixes[key] = value
