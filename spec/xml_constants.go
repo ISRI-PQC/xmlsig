@@ -29,6 +29,17 @@ const (
 	ManifestTag               = "Manifest"
 	SignaturePropertiesTag    = "SignatureProperties"
 	SignaturePropertyTag      = "SignatureProperty"
+	KeyNameTag                = "KeyName"
+	KeyValueTag               = "KeyValue"
+	RSAPublicKeyTag           = "RSAPublicKey"
+	RetrievalMethodTag        = "RetrievalMethod"
+	PGPDataTag                = "PGPData"
+	SPKIDataTag               = "SPKIData"
+	X509IssuerSerialTag       = "X509IssuerSerial"
+	X509IssuerNameTag         = "X509IssuerName"
+	X509SerialNumberTag       = "X509SerialNumber"
+	X509SKITag                = "X509SKI"
+	X509SubjectNameTag        = "X509SubjectName"
 )
 
 const (

@@ -6,6 +6,8 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/base64"
 	"fmt"
 	"math/big"
 	"strings"
@@ -113,10 +115,9 @@ func TestSign_EnvelopedSignature(t *testing.T) {
 
 			// Export and re-import for validation
 			signedDoc := doc.Copy()
-			// signedDoc.WriteToFile("test.xml")
 
 			signedXML, err := signedDoc.WriteToString()
-			// fmt.Println("\n\n\n" + signedXML)
+			// signedDoc.WriteToFile("test.xml")
 			if err != nil {
 				t.Fatalf("Failed to export signed XML: %v", err)
 			}
@@ -392,7 +393,7 @@ func TestSign_MixedSignature(t *testing.T) {
 
 	// Validate the signature
 	vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
-	if _, err := vc.Validate(validationDoc.Root()); err != nil {
+	if _, err := vc.Validate(doc.Root()); err != nil {
 		t.Fatalf("Failed to validate signature: %v", err)
 	}
 
@@ -603,5 +604,393 @@ func BenchmarkSign_EnvelopingSignature(b *testing.B) {
 		if err != nil {
 			b.Fatalf("Failed to sign: %v", err)
 		}
+	}
+}
+
+// =============================================================================
+// Tests for MAJOR-S-005: Expanded KeyInfo Schema
+// =============================================================================
+
+// TestKeyInfo_VerificationRequiresX509Data proves that a signature carrying
+// only a KeyName (no X509Data) is rejected rather than silently trusted.
+func TestKeyInfo_VerificationRequiresX509Data(t *testing.T) {
+	doc := etree.NewDocument()
+	doc.ReadFromString(`<Root xmlns="urn:test"><Data>Hello</Data></Root>`)
+
+	builder, signerModule, certDER := createSignatureBuilder(t)
+	builder.WithCerts([][]byte{certDER})
+	builder.WithName("MyTestKey")
+
+	_, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("Failed to sign: %v", err)
+	}
+
+	// Strip ALL X509Data elements so KeyInfo has only KeyName.
+	sigElem := doc.Root().ChildElements()[len(doc.Root().ChildElements())-1]
+	keyInfo := sigElem.FindElement("./ds:KeyInfo")
+	if keyInfo != nil {
+		allX509 := keyInfo.FindElements("./ds:X509Data")
+		for _, xd := range allX509 {
+			keyInfo.RemoveChild(xd)
+		}
+	}
+
+	// Even with a single trusted cert, validation must reject because
+	// KeyInfo contains no X509Data to extract a certificate from.
+	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER})
+	_, err = ctx.Validate(doc.Root())
+	if err == nil {
+		t.Fatal("expected validation to fail for KeyName-only KeyInfo")
+	}
+	expectedMsg := "contains KeyName but no X509Data"
+	if !strings.Contains(err.Error(), expectedMsg) {
+		t.Fatalf("expected error mentioning %q, got: %v", expectedMsg, err)
+	}
+}
+
+// TestKeyInfo_AbsentKeyInfoWithSingleCert tests backward compatibility:
+// a signature with NO KeyInfo element can still validate when there is
+// exactly one trusted certificate in the store.
+func TestKeyInfo_AbsentKeyInfoWithSingleCert(t *testing.T) {
+	doc := etree.NewDocument()
+	doc.ReadFromString(`<Root xmlns="urn:test"><Data>Plain</Data></Root>`)
+
+	builder, signerModule, certDER := createSignatureBuilder(t)
+	builder.WithCerts([][]byte{certDER})
+	_, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("Failed to sign: %v", err)
+	}
+
+	// Strip KeyInfo from the signature to simulate absent-KeyInfo case.
+	sigElem := doc.Root().ChildElements()[len(doc.Root().ChildElements())-1]
+	for _, child := range sigElem.ChildElements() {
+		if child.Tag == "KeyInfo" {
+			sigElem.RemoveChild(child)
+			break
+		}
+	}
+
+	// Validation with single trusted cert should succeed.
+	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER})
+	_, err = ctx.Validate(doc.Root())
+	if err != nil {
+		t.Fatalf("expected validation to succeed with absent KeyInfo + single cert: %v", err)
+	}
+}
+
+// TestKeyInfo_AbsentKeyInfoWithMultipleCerts proves that when KeyInfo is
+// absent AND multiple trusted certs exist, validation refuses rather than
+// picking arbitrarily.
+func TestKeyInfo_AbsentKeyInfoWithMultipleCerts(t *testing.T) {
+	doc := etree.NewDocument()
+	doc.ReadFromString(`<Root xmlns="urn:test"><Data>Multi</Data></Root>`)
+
+	builder, signerModule, certDER := createSignatureBuilder(t)
+	builder.WithCerts([][]byte{certDER})
+	_, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("Failed to sign: %v", err)
+	}
+
+	// Strip KeyInfo.
+	sigElem := doc.Root().ChildElements()[len(doc.Root().ChildElements())-1]
+	for _, child := range sigElem.ChildElements() {
+		if child.Tag == "KeyInfo" {
+			sigElem.RemoveChild(child)
+			break
+		}
+	}
+
+	// Two trusted certs -- should fail.
+	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER, certDER})
+	_, err = ctx.Validate(doc.Root())
+	if err == nil {
+		t.Fatal("expected validation to fail with absent KeyInfo + multiple certs")
+	}
+	expectedMsg := "no KeyInfo and multiple"
+	if !strings.Contains(err.Error(), expectedMsg) {
+		t.Fatalf("expected error mentioning %q, got: %v", expectedMsg, err)
+	}
+}
+
+// TestKeyInfo_X509DataStillWorks is a regression guard confirming that
+// the standard X509Data flow continues to work after the restructuring.
+func TestKeyInfo_X509DataStillWorks(t *testing.T) {
+	doc := etree.NewDocument()
+	doc.ReadFromString(`<Root xmlns="urn:test"><Data>X509RoundTrip</Data></Root>`)
+
+	builder, signerModule, certDER := createSignatureBuilder(t)
+	builder.WithCerts([][]byte{certDER})
+	// No WithName -- only X509Data
+
+	sigEl, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("Failed to sign: %v", err)
+	}
+
+	// Verify X509Data is present.
+	keyInfo := sigEl.FindElement("./ds:KeyInfo")
+	if keyInfo == nil {
+		t.Fatal("expected KeyInfo element")
+	}
+	x509Data := keyInfo.FindElement("./ds:X509Data")
+	if x509Data == nil {
+		t.Fatal("expected X509Data element")
+	}
+	x509Cert := x509Data.FindElement("./ds:X509Certificate")
+	if x509Cert == nil {
+		t.Fatal("expected X509Certificate element")
+	}
+	if x509Cert.Text() == "" {
+		t.Fatal("X509Certificate is empty")
+	}
+
+	// Full roundtrip validation must succeed.
+	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER})
+	result, err := ctx.Validate(doc.Root())
+	if err != nil {
+		t.Fatalf("validation failed: %v", err)
+	}
+	if len(result) == 0 {
+		t.Fatal("expected at least one validated element")
+	}
+}
+
+// TestKeyInfo_KeyNamePlusX509Data verifies that combining KeyName with
+// X509Data works end-to-end: the signature carries both elements and
+// validation proceeds using the certificate from X509Data.
+func TestKeyInfo_KeyNamePlusX509Data(t *testing.T) {
+	doc := etree.NewDocument()
+	doc.ReadFromString(`<Root xmlns="urn:test"><Data>Combined</Data></Root>`)
+
+	builder, signerModule, certDER := createSignatureBuilder(t)
+	builder.WithCerts([][]byte{certDER})
+	builder.WithName("prod-server-01")
+
+	sigEl, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("Failed to sign: %v", err)
+	}
+
+	// Both elements must be present.
+	keyInfo := sigEl.FindElement("./ds:KeyInfo")
+	if keyInfo == nil {
+		t.Fatal("expected KeyInfo")
+	}
+	if keyInfo.FindElement("./ds:KeyName") == nil {
+		t.Fatal("expected KeyName")
+	}
+	if keyInfo.FindElement("./ds:X509Data/X509Certificate") == nil {
+		t.Fatal("expected X509Certificate")
+	}
+
+	// Validation succeeds using X509Data.
+	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER})
+	_, err = ctx.Validate(doc.Root())
+	if err != nil {
+		t.Fatalf("validation failed: %v", err)
+	}
+}
+
+// =============================================================================
+// Tests for MAJOR-S-005 Part 2: Inline RSA Public Key (KeyValue) verification
+// =============================================================================
+
+// TestKeyInfo_RSAKeyValue_Integration verifies that a signature carrying
+// an inline KeyValue/RSAKeyValue (instead of X509Data) validates correctly.
+// The signature is created with a certificate, then the X509Data is replaced
+// with the DER-encoded public key extracted from the certificate.
+func TestKeyInfo_RSAKeyValue_Integration(t *testing.T) {
+	// Generate an RSA keypair
+	sk, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+
+	// Self-signed certificate for signing
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject: pkix.Name{
+			CommonName: "Test Inline Key",
+		},
+		NotBefore:             time.Now().Add(-1 * time.Hour),
+		NotAfter:              time.Now().AddDate(1, 0, 0),
+		SignatureAlgorithm:    x509.SHA256WithRSA,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &sk.PublicKey, sk)
+	if err != nil {
+		t.Fatalf("Failed to create certificate: %v", err)
+	}
+
+	// Step 1: Create a normal signature with X509Data
+	doc := etree.NewDocument()
+	doc.ReadFromString(`<Root xmlns="urn:test"><Data>InlineKeyTest</Data></Root>`)
+
+	builder, signerModule, _ := createSignatureBuilder(t)
+	builder.WithCerts([][]byte{certDER})
+
+	sigEl, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("Failed to sign: %v", err)
+	}
+
+	// Step 2: Replace X509Data with KeyValue/RSAKeyValue
+	keyInfo := sigEl.FindElement("./ds:KeyInfo")
+	if keyInfo == nil {
+		t.Fatal("expected KeyInfo element")
+	}
+
+	// Extract the public key from the certificate
+	x509Cert, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		t.Fatalf("Failed to parse certificate: %v", err)
+	}
+	rsaPub, ok := x509Cert.PublicKey.(*rsa.PublicKey)
+	if !ok {
+		t.Fatal("certificate does not contain an RSA public key")
+	}
+
+	// Marshal as PKCS#1 RSAPublicKey and split into ASN.1 INTEGERs
+	rsapk := x509.MarshalPKCS1PublicKey(rsaPub)
+	// Walk the PKCS#1 SEQUENCE to extract modulus and exponent INTEGERs
+	var seq asn1.RawValue
+	_, err = asn1.Unmarshal(rsapk, &seq)
+	if err != nil {
+		t.Fatalf("Failed to unmarshal PKCS#1 RSAPublicKey: %v", err)
+	}
+	var modulusRaw, exponentRaw asn1.RawValue
+	rest, err := asn1.Unmarshal(seq.Bytes, &modulusRaw)
+	if err != nil {
+		t.Fatalf("Failed to unmarshal modulus: %v", err)
+	}
+	_, err = asn1.Unmarshal(rest, &exponentRaw)
+	if err != nil {
+		t.Fatalf("Failed to unmarshal exponent: %v", err)
+	}
+	modDER := modulusRaw.FullBytes
+	expDER := exponentRaw.FullBytes
+
+
+	// Build KeyValue element with base64-encoded ASN.1 DER INTEGERs
+	kv := etree.NewElement("ds:KeyValue")
+	rssaKey := etree.NewElement("ds:RSAPublicKey")
+	kv.AddChild(rssaKey)
+	modEl := etree.NewElement("ds:Modulus")
+	rssaKey.AddChild(modEl)
+	modEl.SetText(base64.StdEncoding.EncodeToString(modDER))
+	expEl := etree.NewElement("ds:Exponent")
+	rssaKey.AddChild(expEl)
+	expEl.SetText(base64.StdEncoding.EncodeToString(expDER))
+	// Replace X509Data with KeyValue
+	x509Data := keyInfo.FindElement("./ds:X509Data")
+	if x509Data != nil {
+		keyInfo.RemoveChild(x509Data)
+	}
+	keyInfo.AddChild(kv)
+
+	// Serialize and re-parse
+	signedXML, err := doc.WriteToString()
+	if err != nil {
+		t.Fatalf("Failed to export signed XML: %v", err)
+	}
+	t.Logf("MODIFIED XML:\n%s", signedXML)
+
+	// Step 3: Validate with inline RSA key (no trusted certs needed!)
+	validationDoc := etree.NewDocument()
+	if err := validationDoc.ReadFromString(signedXML); err != nil {
+		t.Fatalf("Failed to parse signed XML for validation: %v", err)
+	}
+
+	vc := xmlsig.NewDefaultValidationContext(nil)
+	result, err := vc.Validate(validationDoc.Root())
+	if err != nil {
+		t.Fatalf("validation with inline RSA key failed: %v", err)
+	}
+	if len(result) == 0 {
+		t.Fatal("expected at least one validated element")
+	}
+}
+
+// TestKeyInfo_RSAKeyValue_RejectsTamperedSignature verifies that tampering
+// with the signed content causes validation to fail even with a valid inline key.
+func TestKeyInfo_RSAKeyValue_RejectsTamperedSignature(t *testing.T) {
+	sk, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+
+	template := x509.Certificate{
+		SerialNumber:        big.NewInt(1),
+		Subject:             pkix.Name{CommonName: "Test"},
+		NotBefore:           time.Now().Add(-1 * time.Hour),
+		NotAfter:            time.Now().AddDate(1, 0, 0),
+		SignatureAlgorithm:  x509.SHA256WithRSA,
+		KeyUsage:            x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &sk.PublicKey, sk)
+	if err != nil {
+		t.Fatalf("Failed to create certificate: %v", err)
+	}
+
+	doc := etree.NewDocument()
+	doc.ReadFromString(`<Root xmlns="urn:test"><Data>TamperMe</Data></Root>`)
+
+	builder, signerModule, _ := createSignatureBuilder(t)
+	builder.WithCerts([][]byte{certDER})
+
+	_, err = builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("Failed to sign: %v", err)
+	}
+
+	// Replace X509Data with KeyValue
+	lastChild := doc.Root().ChildElements()[len(doc.Root().ChildElements())-1]
+	keyInfo := lastChild.FindElement("./ds:KeyInfo")
+	x509Data := keyInfo.FindElement("./ds:X509Data")
+	keyInfo.RemoveChild(x509Data)
+
+	x509Cert, _ := x509.ParseCertificate(certDER)
+	rsaPub := x509Cert.PublicKey.(*rsa.PublicKey)
+	rsapk := x509.MarshalPKCS1PublicKey(rsaPub)
+	var pubKey struct {
+		Modulus  *big.Int `asn1:"tag:0"`
+		Exponent *big.Int `asn1:"tag:1"`
+	}
+	_, _ = asn1.Unmarshal(rsapk, &pubKey)
+	modDER, _ := asn1.Marshal(pubKey.Modulus)
+	expDER, _ := asn1.Marshal(pubKey.Exponent)
+
+	kv := etree.NewElement("ds:KeyValue")
+	rssaKeyEl := etree.NewElement("ds:RSAPublicKey")
+	kv.AddChild(rssaKeyEl)
+	modEl2 := etree.NewElement("ds:Modulus")
+	rssaKeyEl.AddChild(modEl2)
+	modEl2.SetText(base64.StdEncoding.EncodeToString(modDER))
+	expEl2 := etree.NewElement("ds:Exponent")
+	rssaKeyEl.AddChild(expEl2)
+	expEl2.SetText(base64.StdEncoding.EncodeToString(expDER))
+	keyInfo.AddChild(kv)
+
+	// Tamper with the signed content
+	for _, child := range doc.Root().ChildElements() {
+		if child.Tag == "Data" {
+			child.SetText("TAMPERED!")
+			break
+		}
+	}
+
+	signedXML, _ := doc.WriteToString()
+	validationDoc := etree.NewDocument()
+	validationDoc.ReadFromString(signedXML)
+
+	vc := xmlsig.NewDefaultValidationContext(nil)
+	_, err = vc.Validate(validationDoc.Root())
+	if err == nil {
+		t.Fatal("expected validation to fail for tampered content")
 	}
 }

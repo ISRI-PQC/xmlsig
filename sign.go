@@ -96,6 +96,18 @@ func (b *XMLSignatureBuilder) WithCerts(certsDer [][]byte) {
 	}
 }
 
+// WithName adds a <KeyName> element to the KeyInfo for identifying the key.
+func (b *XMLSignatureBuilder) WithName(name string) *XMLSignatureBuilder {
+	if b.keyInfo == nil {
+		b.keyInfo = &etree.Element{
+			Tag:   spec.KeyInfoTag,
+			Space: b.Prefix,
+		}
+	}
+	b.createNamespacedElement(b.keyInfo, spec.KeyNameTag).SetText(name)
+	return b
+}
+
 // "" empty string in IDsToSign represents signing the whole parent as enveloped signature
 func (b *XMLSignatureBuilder) WithParent(parent *etree.Element, IDsToSign []string) *XMLSignatureBuilder {
 	b.parent = parent

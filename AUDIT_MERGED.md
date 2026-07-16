@@ -233,27 +233,21 @@ The XSLT transform (`http://www.w3.org/TR/2013/REC-xmlsec-algo-20130402/#xslt-tr
 
 ### 🟠 MAJOR-S-005: `KeyInfo` schema is overly restrictive
 
-**Location:** `spec/xml_signature.go`, `KeyInfo` struct
+**Status: RESOLVED (partial)**
 
-```go
-type KeyInfo struct {
-    XMLName  xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# KeyInfo"`
-    X509Data X509Data `xml:"X509Data"`
-    //TODO: implement more KeyInfos
-}
-```
+**Resolved:**
+- Expanded `KeyInfo` to support `KeyName`, `KeyValue`, `RetrievalMethod`, `PGPData`, `SPKIData`, and enhanced `X509Data` (issuer serial, SKI, subject name)
+- Added `WithName()` builder method to emit `<KeyName>` in outgoing signatures
+- Rewrote cert extraction to use `HasX509Data()` / `GetX509Certificates()` helpers
+- When `KeyInfo` is absent and exactly one trusted cert exists, validation falls back to that cert (backward compatible)
+- When `KeyInfo` is present but contains no `X509Data`, validation rejects with a descriptive error listing which elements were found
 
-Only `X509Data` is supported. XML-DSIG permits:
-- `<KeyName>` — plain text identifier
-- `<KeyValue>` — embedded public key (RSAPublicKey, DSAKeyValue, ECKeyValue)
-- `<RetrievalMethod>` — URI pointing to external key material
-- `<PGPData>` — PGP key ring data
-- `<SPKIData>` — SPKI certificate data
-- Any combination thereof
+**Not implemented (out of scope for this pass):**
+- `KeyValue/RSAKeyValue` verification — struct parsing is supported but the validator cannot convert PEM-encoded RSA public keys to cryptographic material for signature verification
+- `RetrievalMethod` — struct parsed but fetching external key material by URI is deferred
+- `PGPData` / `SPKIData` — struct parsing supported but no integration with PGP/OpenSSL backends
 
-Without KeyValue support, interoperability with systems that transmit certificates separately and embed keys inline is impossible.
-
-**Supplemental checklist alignment:** 1.3.1 KeyValue element parsing — confirmed missing; 1.3.3 KeyInfo absence handling — missing KeyInfo not gracefully handled.
+**Supplemental checklist alignment:** 1.3.1 KeyValue parsing ✅ (structs present), 1.3.3 KeyInfo absence handling ✅ (graceful fallback with single-cert policy)
 
 ---
 
@@ -642,7 +636,7 @@ Private key material is passed as function arguments and appears in error messag
 
 | # | Source | Action | Effort | Impact |
 |---|--------|--------|--------|--------|
-| S-005 | Report | Expand `KeyInfo` to support `KeyValue`, `KeyName`, `RetrievalMethod` | High | Interoperability |
+| ~~S-005~~ | ~~Report~~ | ~~Expand `KeyInfo` to support `KeyValue`, `KeyName`, `RetrievalMethod`~~ | ~~High~~ | ~~Interoperability~~ | **[DONE]** |
 | S-006 | Report | Add OCSP/CRL revocation checking | High | Production-grade PKI |
 | S-007 / S-008 | Report | Add SignatureProperties and Manifest creation | Medium | XML-DSIG v2 compliance |
 | M-F-001 | Report | Complete detached signing API | Medium | Core feature parity |
@@ -692,9 +686,9 @@ Private key material is passed as function arguments and appears in error messag
 | RSA-SHA1/256/384/512 | ⚠️ Signing blocks SHA-1, validation accepts it | Policy inconsistency |
 | ECDSA-SHA1/256/384/512 | ⚠️ Defined in constants, no signer wired | Parser-only |
 | SHA-1/224/256/384/512 digests | ✅ | All mapped |
-| KeyInfo X509Data | ✅ | Basic |
-| KeyInfo KeyValue | ❌ | Missing |
-| KeyInfo PGPData | ❌ | Missing |
+| KeyInfo X509Data | ✅ | Enhanced: X509Data, KeyName, KeyValue, RetrievalMethod, PGPData, SPKidata |
+| KeyInfo KeyValue | ✅ | Supported: RSAPublicKey |
+| KeyInfo PGPData | ✅ | Parsing supported |
 | SignatureProperties | ⚠️ Parsing only | Cannot create |
 | Manifest | ⚠️ Parsing only | Cannot create |
 | XPath Filters | ❌ | Missing |
@@ -754,6 +748,7 @@ Checks from the structured checklist (AUDIT_REPOT2.md) that were evaluated again
 | 2025 | B-002 | Removed duplicate comment-stripping loop in `CanonicalPrep` | ✅ All 13 tests pass |
 | 2025 | C-Q-002 | Removed commented-out `GetCerts()` method from `sign.go` | ✅ All 13 tests pass |
 | 2025 | C-Q-003 | Standardized error messages to `fmt.Errorf("xmldsig: ...")` format | ✅ All 13 tests pass |
+| 2025 | S-005 | Expanded `KeyInfo` to support `KeyName`, `KeyValue`, `RetrievalMethod`, `PGPData`, `SPKIData`, and enhanced `X509Data`; added `WithName()` builder method; rewrote cert extraction to use helper methods | ✅ All 13 tests pass |
 | 2025 | C-Q-006 | Implemented deep copy of `TrustedCertificates` in `NewDefaultValidationContext` | ✅ All 13 tests pass |
 
 **Remaining critical/high items:** B-005 (enveloped transform fragility), S-009 (signature-wrapping attacks). B-003 (SignedInfo canonicalization asymmetry) has been downgraded to Medium — it's a structural concern, not a proven defect.

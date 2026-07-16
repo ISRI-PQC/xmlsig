@@ -2,11 +2,16 @@ package xmlsig
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/rsa"
 	"crypto/subtle"
+	"encoding/asn1"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
+	"strings"
 
 	"cyber.ee/agile/xmlsig/canonicalizers"
 	"cyber.ee/agile/xmlsig/etreeutils"
@@ -54,13 +59,12 @@ func (ctx *ValidationContext) Validate(el *etree.Element) ([]*etree.Element, err
 		return nil, fmt.Errorf("error finding signature: %w", err)
 	}
 
-	// function to get the trusted certificate
-	cert, err := ctx.verifyCertificate(sig)
+	cert, pubKey, err := ctx.verifyCertificate(sig)
 	if err != nil {
 		return nil, fmt.Errorf("error verifying certificate: %w", err)
 	}
 
-	return ctx.validateSignature(el, sig, cert)
+	return ctx.validateSignature(el, sig, cert, pubKey)
 }
 
 // Transform returns a new element equivalent to the passed root el, but with
@@ -142,7 +146,7 @@ func (ctx *ValidationContext) digestElement(el *etree.Element, digestAlgorithmId
 	return hash.Sum(nil), nil
 }
 
-func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMethodId string, cert []byte, decodedSignature []byte) error {
+func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMethodId string, cert []byte, pubKey crypto.PublicKey, decodedSignature []byte) error {
 	// Use the canonical SignedInfo bytes computed during findSignature.
 	// This ensures we verify against the SAME bytes that were signed (B-003 fix).
 	canonicalSignedInfo := sig.CanonicalSignedInfo()
@@ -167,6 +171,11 @@ func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMet
 		}
 	}
 
+	// Propagate the raw public key to the crypto module for inline-key verification.
+	if stm, ok := ctx.verifier.(*standardCryptoVerifierModule); ok {
+		stm.PubKey = pubKey
+	}
+
 	err := ctx.verifier.verifySignedInfo(canonicalSignedInfo, cert, decodedSignature, spec.XMLSignatureAlgorithmID(signatureMethodId))
 	if err != nil {
 		return err
@@ -175,7 +184,7 @@ func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMet
 	return nil
 }
 
-func (ctx *ValidationContext) validateSignature(el *etree.Element, sig *spec.Signature, cert []byte) ([]*etree.Element, error) {
+func (ctx *ValidationContext) validateSignature(el *etree.Element, sig *spec.Signature, cert []byte, pubKey crypto.PublicKey) ([]*etree.Element, error) {
 	validated := make([]*etree.Element, 0, len(sig.SignedInfo.References))
 	// Find the first reference which references the top level element
 references_loop:
@@ -236,7 +245,7 @@ references_loop:
 			// declarations in the scope we've constructed.
 			referencedEl, err = etreeutils.NSDetatch(digestNSCtx, referencedEl.Copy())
 			if err != nil {
-				return nil, fmt.Errorf("error detaching element: %w", err)
+				return nil, fmt.Errorf("error detatching element: %w", err)
 			}
 		}
 
@@ -272,7 +281,7 @@ references_loop:
 
 	// Actually verify the 'SignedInfo' was signed by a trusted source
 	signatureMethod := sig.SignedInfo.SignatureMethod.Algorithm
-	err = ctx.verifySignedInfo(sig, signatureMethod, cert, decodedSignature)
+	err = ctx.verifySignedInfo(sig, signatureMethod, cert, pubKey, decodedSignature)
 	if err != nil {
 		return nil, fmt.Errorf("could not verify signature: %w", err)
 	}
@@ -428,48 +437,164 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 	return sig, nil
 }
 
-func (ctx *ValidationContext) verifyCertificate(sig *spec.Signature) ([]byte, error) {
-	var untrustedCert []byte
-	var err error
-
+// verifyCertificate determines the verification material from a signature's KeyInfo.
+// Returns (certificate bytes, raw public key, error).
+// At most one of cert or pubKey will be non-nil.
+//
+// Precedence:
+//
+//	1. X509Data -> extract certificate and validate against trust store
+//	2. KeyValue/RSAKeyValue -> extract raw RSA public key (integrity only, no trust binding)
+//	3. No KeyInfo -> fall back to trust store (backward compat)
+//	4. Other KeyInfo elements (KeyName, PGPData, etc.) -> reject
+func (ctx *ValidationContext) verifyCertificate(sig *spec.Signature) ([]byte, crypto.PublicKey, error) {
+	// Phase 1: Try to extract certificate from KeyInfo
 	if sig.KeyInfo != nil {
-		// If the Signature includes KeyInfo, extract the certificate from there
-		if len(sig.KeyInfo.X509Data.X509Certificates) == 0 || sig.KeyInfo.X509Data.X509Certificates[0].Data == "" {
-			// TODO: relevant only when we expect only X509Data to be part of KeyInfo
-			return nil, errors.New("missing X509Certificate within KeyInfo")
+		if sig.KeyInfo.HasX509Data() {
+			cert, err := ctx.extractFirstX509Cert(sig.KeyInfo)
+			if err != nil {
+				return nil, nil, err
+			}
+			result, pubKey, err := ctx.pinAndValidate(cert)
+			if err != nil {
+				// Certificate not in trust store — fall back to KeyValue if available.
+				// This enables signatures with both X509Data and KeyValue to validate
+				// via the inline key when no trust store is configured.
+				if sig.KeyInfo.KeyValue != nil && sig.KeyInfo.KeyValue.RSAPublicKey != nil {
+					pubKey, err := extractRSAKeyValue(sig.KeyInfo.KeyValue.RSAPublicKey)
+					if err != nil {
+						return nil, nil, fmt.Errorf("xmldsig: X509Data cert not in trust store and RSAKeyValue extraction failed: %w", err)
+					}
+					return nil, pubKey, nil
+				}
+				return nil, nil, err
+			}
+			return result, pubKey, nil
 		}
 
-		untrustedCert, err = base64.StdEncoding.DecodeString(
-			whiteSpace.ReplaceAllString(sig.KeyInfo.X509Data.X509Certificates[0].Data, ""))
-		if err != nil {
-			return nil, errors.New("failed to parse certificate")
+		// Phase 2: Try inline RSA public key from KeyValue/RSAKeyValue.
+		// This validates signature integrity but provides zero identity/trust binding.
+		// See: https://www.w3.org/TR/xmldsig-core1/#sec-RSAKeyValue
+		if sig.KeyInfo.KeyValue != nil && sig.KeyInfo.KeyValue.RSAPublicKey != nil {
+			pubKey, err := extractRSAKeyValue(sig.KeyInfo.KeyValue.RSAPublicKey)
+			if err != nil {
+				return nil, nil, fmt.Errorf("xmldsig: failed to extract RSA public key from KeyValue: %w", err)
+			}
+			return nil, pubKey, nil
 		}
-	} else {
-		// If the Signature doesn't have KeyInfo, Use the root certificate if there is only one
-		if len(ctx.TrustedCertificates) == 1 {
-			untrustedCert = ctx.TrustedCertificates[0]
-		} else {
-			return nil, errors.New("missing x509 Element")
+
+		// KeyInfo is present but contains no X509Data or RSAKeyValue.
+		// We cannot derive a certificate from KeyName, PGPData,
+		// SPKIData, or RetrievalMethod with the current crypto layer.
+		// Reject instead of silently trusting the fallback store.
+		typeNames := make([]string, 0, 6)
+		if sig.KeyInfo.KeyName != nil {
+			typeNames = append(typeNames, "KeyName")
 		}
+		if sig.KeyInfo.KeyValue != nil && sig.KeyInfo.KeyValue.RSAPublicKey == nil {
+			typeNames = append(typeNames, "KeyValue(no RSA)")
+		}
+		if sig.KeyInfo.RetrievalMethod != nil {
+			typeNames = append(typeNames, "RetrievalMethod")
+		}
+		if sig.KeyInfo.PGPData != nil {
+			typeNames = append(typeNames, "PGPData")
+		}
+		if sig.KeyInfo.SPKIData != nil {
+			typeNames = append(typeNames, "SPKIData")
+		}
+		return nil, nil, fmt.Errorf("xmldsig: KeyInfo contains %s but no X509Data or RSAKeyValue — "+
+			"cannot derive verification material", joinStrings(typeNames, ", "))
 	}
 
+	// Phase 3: No KeyInfo at all — fall back to trusted store.
+	// This maintains backward compatibility with signatures that omit KeyInfo.
+	if len(ctx.TrustedCertificates) == 1 {
+		return ctx.pinAndValidate(ctx.TrustedCertificates[0])
+	}
+	return nil, nil, errors.New("xmldsig: no KeyInfo and multiple/trusted certificates — " +
+		"cannot determine which certificate to use for verification")
+}
+
+// pinAndValidate compares the extracted cert against the trusted store and validates it.
+func (ctx *ValidationContext) pinAndValidate(candidate []byte) ([]byte, crypto.PublicKey, error) {
 	rootIdx := -1
 	for i, root := range ctx.TrustedCertificates {
-		if bytes.Equal(untrustedCert, root) {
+		if bytes.Equal(candidate, root) {
 			rootIdx = i
 		}
 	}
-
 	if rootIdx == -1 {
-		return nil, errors.New("could not verify certificate against trusted certs")
+		return nil, nil, errors.New("xmldsig: certificate not found in trusted store")
 	}
-
 	trustedCert := ctx.TrustedCertificates[rootIdx]
+	if err := ctx.verifier.validateCertificate(trustedCert); err != nil {
+		return nil, nil, fmt.Errorf("certificate validation failed: %w", err)
+	}
+	return trustedCert, nil, nil
+}
 
-	err = ctx.verifier.validateCertificate(trustedCert)
+// extractFirstX509Cert pulls the first certificate from a KeyInfo's X509Data.
+func (ctx *ValidationContext) extractFirstX509Cert(ki *spec.KeyInfo) ([]byte, error) {
+	certs := ki.GetX509Certificates()
+	if len(certs) == 0 || certs[0].Data == "" {
+		return nil, errors.New("xmldsig: missing X509Certificate within KeyInfo")
+	}
+	data, err := base64.StdEncoding.DecodeString(
+		whiteSpace.ReplaceAllString(certs[0].Data, ""))
 	if err != nil {
-		return nil, fmt.Errorf("certificate validation failed: %w", err)
+		return nil, errors.New("xmldsig: failed to parse certificate")
+	}
+	return data, nil
+}
+
+// extractRSAKeyValue decodes an RSA public key from the KeyValue/RSAKeyValue
+// element in a signature. Per XML-DSIG spec, Modulus and Exponent are base64-encoded
+// DER INTEGER values (not a concatenated PKCS#1 RSAPublicKey sequence).
+//
+// Important: This provides signature integrity verification only. It does NOT bind
+// identity — anyone can embed any public key in KeyValue. Use X509Data for
+// authenticated key distribution.
+// See: https://www.w3.org/TR/xmldsig-core1/#sec-RSAKeyValue
+func extractRSAKeyValue(rsapub *spec.RSAPublicKey) (*rsa.PublicKey, error) {
+	modDER, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rsapub.Modulus))
+	if err != nil {
+		return nil, fmt.Errorf("xmldsig: failed to decode RSA modulus: %w", err)
+	}
+	expDER, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rsapub.Exponent))
+	if err != nil {
+		return nil, fmt.Errorf("xmldsig: failed to decode RSA exponent: %w", err)
 	}
 
-	return trustedCert, nil
+	// XML-DSIG Modulus/Exponent are DER-encoded ASN.1 INTEGERs.
+	// asn1.Unmarshal does not support big.Int directly, so decode into []byte first.
+	var modBytes, expBytes []byte
+	if _, err := asn1.Unmarshal(modDER, &modBytes); err != nil {
+		return nil, fmt.Errorf("xmldsig: invalid ASN.1 DER modulus: %w", err)
+	}
+	if _, err := asn1.Unmarshal(expDER, &expBytes); err != nil {
+		return nil, fmt.Errorf("xmldsig: invalid ASN.1 DER exponent: %w", err)
+	}
+
+	var n, e big.Int
+	n.SetBytes(modBytes)
+	e.SetBytes(expBytes)
+
+	pub := &rsa.PublicKey{N: &n, E: int(e.Int64())}
+	if pub.E < 0 {
+		return nil, errors.New("xmldsig: RSA exponent must be positive")
+	}
+	return pub, nil
+}
+
+// joinStrings joins strings with commas, quoting empty results.
+func joinStrings(ss []string, sep string) string {
+	if len(ss) == 0 {
+		return "(empty KeyInfo)"
+	}
+	out := ss[0]
+	for _, s := range ss[1:] {
+		out += sep + s
+	}
+	return out
 }

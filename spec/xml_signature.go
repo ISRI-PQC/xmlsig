@@ -58,20 +58,90 @@ type SignatureValue struct {
 	Data    string   `xml:",chardata"`
 }
 
+// KeyInfo contains one or more key identification mechanisms.
+// Per XML-DSIG, any combination of KeyName, KeyValue, RetrievalMethod,
+// X509Data, PGPData, and SPKIData may appear.
 type KeyInfo struct {
-	XMLName  xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# KeyInfo"`
-	X509Data X509Data `xml:"X509Data"`
-	// TODO: implement more KeyInfos
+	XMLName         xml.Name         `xml:"http://www.w3.org/2000/09/xmldsig# KeyInfo"`
+	KeyName         *KeyName         `xml:"KeyName"`
+	KeyValue        *KeyValue         `xml:"KeyValue"`
+	RetrievalMethod *RetrievalMethod `xml:"RetrievalMethod"`
+	X509Data        *X509Data        `xml:"X509Data"`
+	PGPData         *PGPData         `xml:"PGPData"`
+	SPKIData        *SPKIData        `xml:"SPKIData"`
+}
+
+// HasX509Data reports whether this KeyInfo contains X509 data.
+func (ki *KeyInfo) HasX509Data() bool {
+	return ki != nil && ki.X509Data != nil && len(ki.X509Data.X509Certificates) > 0
+}
+
+// GetX509Certificates returns the certificates if present, otherwise nil.
+func (ki *KeyInfo) GetX509Certificates() []X509Certificate {
+	if ki == nil || ki.X509Data == nil {
+		return nil
+	}
+	return ki.X509Data.X509Certificates
+}
+
+// KeyName is a textual name associated with a key.
+type KeyName struct {
+	XMLName xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# KeyName"`
+	Name    string   `xml:",chardata"`
+}
+
+// KeyValue carries an embedded public key. Exactly one of its variant
+// fields should be populated.
+type KeyValue struct {
+	XMLName      xml.Name      `xml:"http://www.w3.org/2000/09/xmldsig# KeyValue"`
+	RSAPublicKey *RSAPublicKey `xml:"http://www.w3.org/2000/09/xmldsig# RSAPublicKey"`
+}
+
+// RSAPublicKey holds an RSA public key in XML-DSIG format.
+// Per http://www.w3.org/TR/2002/REC-xmlenc-core-20020416/#rsa-key-type
+type RSAPublicKey struct {
+	XMLName  xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# RSAPublicKey"`
+	Modulus  string   `xml:"Modulus"`   // base64-encoded modulus
+	Exponent string   `xml:"Exponent"`  // base64-encoded exponent
+}
+
+// RetrievalMethod points to external key material.
+type RetrievalMethod struct {
+	XMLName xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# RetrievalMethod"`
+	URI     string   `xml:"URI,attr,omitempty"`
+}
+
+// PGPData carries PGP key ring information.
+type PGPData struct {
+	XMLName      xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# PGPData"`
+	PGPKeyID     string   `xml:"PGPKeyID"`
+	PGPKeyPacket string   `xml:"PGPKeyPacket"`
+}
+
+// SPKIData carries X.509 SPKI certificate data.
+type SPKIData struct {
+	XMLName   xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# SPKIData"`
+	SPKICerts []string `xml:"SPKICertificate"`
 }
 
 type X509Data struct {
 	XMLName          xml.Name          `xml:"http://www.w3.org/2000/09/xmldsig# X509Data"`
 	X509Certificates []X509Certificate `xml:"X509Certificate"`
+	X509IssuerSerial *X509IssuerSerial `xml:"X509IssuerSerial"`
+	X509SKI          string            `xml:"X509SKI"`
+	X509SubjectName  string            `xml:"X509SubjectName"`
 }
 
 type X509Certificate struct {
 	XMLName xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# X509Certificate"`
 	Data    string   `xml:",chardata"`
+}
+
+// X509IssuerSerial identifies a certificate by issuer name and serial number.
+type X509IssuerSerial struct {
+	XMLName      xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# X509IssuerSerial"`
+	IssuerName   string   `xml:"X509IssuerName"`
+	SerialNumber string   `xml:"X509SerialNumber"`
 }
 
 // Object element. See https://www.w3.org/TR/xmldsig-core/#sec-Object
