@@ -112,16 +112,12 @@ func (m standardCryptoVerifierModule) verifySignedInfo(signedInfo, cert, sig []b
 
 	var certAlgo x509.SignatureAlgorithm
 	switch algoId {
-	case spec.RSASHA1SignatureMethod:
-		certAlgo = x509.SHA1WithRSA
 	case spec.RSASHA256SignatureMethod:
 		certAlgo = x509.SHA256WithRSA
 	case spec.RSASHA384SignatureMethod:
 		certAlgo = x509.SHA384WithRSA
 	case spec.RSASHA512SignatureMethod:
 		certAlgo = x509.SHA512WithRSA
-	case spec.ECDSASHA1SignatureMethod:
-		certAlgo = x509.ECDSAWithSHA1
 	case spec.ECDSASHA256SignatureMethod:
 		certAlgo = x509.ECDSAWithSHA256
 	case spec.ECDSASHA384SignatureMethod:
