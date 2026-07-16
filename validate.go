@@ -2,6 +2,7 @@ package xmlsig
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -29,9 +30,14 @@ type ValidationContext struct {
 }
 
 func NewDefaultValidationContext(trustedCerts [][]byte) *ValidationContext {
+	// Deep copy to avoid sharing backing arrays with the caller
+	certs := make([][]byte, len(trustedCerts))
+	for i, cert := range trustedCerts {
+		certs[i] = make([]byte, len(cert))
+		copy(certs[i], cert)
+	}
 	return &ValidationContext{
-		// copy trustedCerts to avoid mutating the one passed in
-		TrustedCertificates: trustedCerts,
+		TrustedCertificates: certs,
 		IdAttribute:         spec.DefaultIdAttr,
 		verifier:            NewXMLStandardCryptoVerifierModule(),
 	}
@@ -137,29 +143,31 @@ func (ctx *ValidationContext) digestElement(el *etree.Element, digestAlgorithmId
 }
 
 func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMethodId string, cert []byte, decodedSignature []byte) error {
-	signatureElement := sig.UnderlyingElement()
-
-	nsCtx, err := etreeutils.NSBuildParentContext(signatureElement)
-	if err != nil {
-		return err
+	// Use the canonical SignedInfo bytes computed during findSignature.
+	// This ensures we verify against the SAME bytes that were signed (B-003 fix).
+	canonicalSignedInfo := sig.CanonicalSignedInfo()
+	if canonicalSignedInfo == nil {
+		// Defensive fallback: recompute if somehow not available.
+		// This should never happen in normal operation.
+		signatureElement := sig.UnderlyingElement()
+		nsCtx, err := etreeutils.NSBuildParentContext(signatureElement)
+		if err != nil {
+			return err
+		}
+		signedInfo, err := etreeutils.NSFindOneChildCtx(nsCtx, signatureElement, spec.XmlDSigNamespace, spec.SignedInfoTag)
+		if err != nil {
+			return err
+		}
+		if signedInfo == nil {
+			return errors.New("missing SignedInfo")
+		}
+		canonicalSignedInfo, err = canonicalizers.CanonicalSerialize(signedInfo)
+		if err != nil {
+			return err
+		}
 	}
 
-	signedInfo, err := etreeutils.NSFindOneChildCtx(nsCtx, signatureElement, spec.XmlDSigNamespace, spec.SignedInfoTag)
-	if err != nil {
-		return err
-	}
-
-	if signedInfo == nil {
-		return errors.New("missing SignedInfo")
-	}
-
-	// Canonicalize the xml
-	canonicalSignedInfo, err := canonicalizers.CanonicalSerialize(signedInfo)
-	if err != nil {
-		return err
-	}
-
-	err = ctx.verifier.verifySignedInfo(canonicalSignedInfo, cert, decodedSignature, spec.XMLSignatureAlgorithmID(signatureMethodId))
+	err := ctx.verifier.verifySignedInfo(canonicalSignedInfo, cert, decodedSignature, spec.XMLSignatureAlgorithmID(signatureMethodId))
 	if err != nil {
 		return err
 	}
@@ -303,13 +311,18 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 	var lsig *spec.Signature
 
 	// Traverse the tree looking for a Signature element
-	err := etreeutils.NSFindIterate(root, spec.XmlDSigNamespace, spec.SignatureTag, func(ctx etreeutils.NSContext, signatureEl *etree.Element) error {
+	err := etreeutils.NSFindIterate(root, spec.XmlDSigNamespace, spec.SignatureTag, func(sigCtx etreeutils.NSContext, signatureEl *etree.Element) error {
 		err := validateShape(signatureEl)
 		if err != nil {
 			return err
 		}
 		found := false
-		err = etreeutils.NSFindChildrenIterateCtx(ctx, signatureEl, spec.XmlDSigNamespace, spec.SignedInfoTag,
+
+		// Hoist _sig declaration before inner callback so the closure can capture it.
+		var canonBytes []byte
+		var canonAlg spec.XMLCanonicalizationAlgorithmID
+
+		err = etreeutils.NSFindChildrenIterateCtx(sigCtx, signatureEl, spec.XmlDSigNamespace, spec.SignedInfoTag,
 			func(ctx etreeutils.NSContext, signedInfo *etree.Element) error {
 				c14NMethod, err := etreeutils.NSFindOneChildCtx(ctx, signedInfo, spec.XmlDSigNamespace, spec.CanonicalizationMethodTag)
 				if err != nil {
@@ -321,39 +334,14 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 				}
 
 				c14NAlgorithm := c14NMethod.SelectAttrValue(spec.AlgorithmAttr, "")
+				canonAlg = spec.XMLCanonicalizationAlgorithmID(c14NAlgorithm)
 
-				var canonicalSignedInfo *etree.Element
-
-				switch alg := spec.XMLCanonicalizationAlgorithmID(c14NAlgorithm); alg {
-				case spec.CanonicalXML10ExclusiveAlgorithmId, spec.CanonicalXML10ExclusiveWithCommentsAlgorithmId:
-					detachedSignedInfo := signedInfo.Copy()
-					err := canonicalizers.TransformExcC14nWithContext(ctx, detachedSignedInfo, "", alg == spec.CanonicalXML10ExclusiveWithCommentsAlgorithmId)
-					if err != nil {
-						return err
-					}
-
-					// NOTE: TransformExcC14n transforms the element in-place,
-					// while canonicalPrep isn't meant to. Once we standardize
-					// this behavior we can drop this, as well as the adding and
-					// removing of elements below.
-					canonicalSignedInfo = detachedSignedInfo
-
-				case spec.CanonicalXML11AlgorithmId, spec.CanonicalXML11WithCommentsAlgorithmId:
-					detachedSignedInfo, err := etreeutils.NSDetatch(ctx, signedInfo)
-					if err != nil {
-						return err
-					}
-					canonicalSignedInfo = canonicalizers.CanonicalPrep(detachedSignedInfo, map[string]struct{}{}, true, alg == spec.CanonicalXML11WithCommentsAlgorithmId)
-
-				case spec.CanonicalXML10AlgorithmId, spec.CanonicalXML10WithCommentsAlgorithmId:
-					canonicalSignedInfo = canonicalizers.CanonicalPrep(signedInfo, map[string]struct{}{}, true, alg == spec.CanonicalXML10WithCommentsAlgorithmId)
-
-				default:
-					return fmt.Errorf("invalid CanonicalizationMethod on Signature: %s", c14NAlgorithm)
+				// Canonicalize SignedInfo using the shared helper.
+				// This ensures validation computes identical bytes to signing (B-003).
+				canonBytes, err = canonicalizers.CanonicalizeSignedInfo(signedInfo, canonAlg, sigCtx)
+				if err != nil {
+					return err
 				}
-
-				signatureEl.InsertChildAt(signedInfo.Index(), canonicalSignedInfo)
-				signatureEl.RemoveChild(signedInfo)
 
 				found = true
 
@@ -369,9 +357,33 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 
 		// Unmarshal the signature into a structured Signature type
 		_sig := &spec.Signature{}
-		err = etreeutils.NSUnmarshalElement(ctx, signatureEl, _sig)
+		err = etreeutils.NSUnmarshalElement(sigCtx, signatureEl, _sig)
 		if err != nil {
 			return err
+		}
+
+		// Store canonical SignedInfo bytes for verifySignedInfo.
+		if canonBytes != nil {
+			_sig.SetCanonicalSignedInfo(canonBytes)
+		}
+
+		// Replace SignedInfo in the tree with its canonical form for compatibility.
+		if canonBytes != nil {
+			var parsedEl *etree.Element
+			parsedDoc := etree.NewDocument()
+			if _, err := parsedDoc.ReadFrom(bytes.NewReader(canonBytes)); err == nil {
+				parsedEl = parsedDoc.Root()
+			}
+			if parsedEl != nil {
+				signatureEl.InsertChildAt(parsedEl.Index(), parsedEl)
+				// Remove the old SignedInfo by tag name.
+				for _, child := range signatureEl.ChildElements() {
+					if child.Tag == spec.SignedInfoTag {
+						signatureEl.RemoveChild(child)
+						break
+					}
+				}
+			}
 		}
 
 		lsig = _sig

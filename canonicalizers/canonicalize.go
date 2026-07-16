@@ -206,3 +206,45 @@ func CanonicalSerialize(el *etree.Element) ([]byte, error) {
 
 	return doc.WriteToBytes()
 }
+
+// CanonicalizeSignedInfo produces a C14N-compliant byte representation of a SignedInfo
+// element. It mirrors the namespace-detachment logic used during signing so that
+// validation hashes the same bytes — preventing sign/validate asymmetry.
+//
+// The nsCtx parameter is the namespace context surrounding the SignedInfo element,
+// as built by etreeutils.NSBuildParentContext + SubContext (identical to the signing path).
+func CanonicalizeSignedInfo(signedInfo *etree.Element, alg spec.XMLCanonicalizationAlgorithmID, nsCtx etreeutils.NSContext) ([]byte, error) {
+	switch alg {
+	case spec.CanonicalXML10ExclusiveAlgorithmId, spec.CanonicalXML10ExclusiveWithCommentsAlgorithmId:
+		// Exclusive C14N 1.0 uses TransformExcC14n which handles namespace scoping.
+		// Comments param controlled by whether this is the "WithComments" variant.
+		detached := signedInfo.Copy()
+		prefixList := ""
+		comments := alg == spec.CanonicalXML10ExclusiveWithCommentsAlgorithmId
+		if err := TransformExcC14nWithContext(nsCtx, detached, prefixList, comments); err != nil {
+			return nil, err
+		}
+		return CanonicalSerialize(detached)
+
+	case spec.CanonicalXML11AlgorithmId, spec.CanonicalXML11WithCommentsAlgorithmId:
+		// C14N 1.1: detach into namespace context, then prep + serialize.
+		detached, err := etreeutils.NSDetatch(nsCtx, signedInfo)
+		if err != nil {
+			return nil, err
+		}
+		comments := alg == spec.CanonicalXML11WithCommentsAlgorithmId
+		scope := make(map[string]struct{})
+		prepped := CanonicalPrep(detached, scope, true, comments)
+		return CanonicalSerialize(prepped)
+
+	case spec.CanonicalXML10AlgorithmId, spec.CanonicalXML10WithCommentsAlgorithmId:
+		// Inclusive C14N 1.0: just prep + serialize.
+		comments := alg == spec.CanonicalXML10WithCommentsAlgorithmId
+		scope := make(map[string]struct{})
+		prepped := CanonicalPrep(signedInfo, scope, true, comments)
+		return CanonicalSerialize(prepped)
+
+	default:
+		return nil, nil
+	}
+}

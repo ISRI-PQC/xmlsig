@@ -61,7 +61,7 @@ type SignatureValue struct {
 type KeyInfo struct {
 	XMLName  xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# KeyInfo"`
 	X509Data X509Data `xml:"X509Data"`
-	//TODO: implement more KeyInfos
+	// TODO: implement more KeyInfos
 }
 
 type X509Data struct {
@@ -111,13 +111,28 @@ type Manifest struct {
 
 // Signature element. See https://www.w3.org/TR/xmldsig-core/#sec-Signature
 type Signature struct {
-	XMLName        xml.Name        `xml:"http://www.w3.org/2000/09/xmldsig# Signature"`
-	SignedInfo     *SignedInfo     `xml:"SignedInfo"`
-	SignatureValue *SignatureValue `xml:"SignatureValue"`
-	KeyInfo        *KeyInfo        `xml:"KeyInfo"`
-	Objects        []Object        `xml:"Object"`
-	ID             string          `xml:"Id"`
-	el             *etree.Element
+	XMLName              xml.Name        `xml:"http://www.w3.org/2000/09/xmldsig# Signature"`
+	SignedInfo           *SignedInfo     `xml:"SignedInfo"`
+	SignatureValue       *SignatureValue `xml:"SignatureValue"`
+	KeyInfo              *KeyInfo        `xml:"KeyInfo"`
+	Objects              []Object        `xml:"Object"`
+	ID                   string          `xml:"Id"`
+	el                   *etree.Element
+	// canonicalSignedInfo is the C14N-compliant byte representation of SignedInfo,
+	// computed during findSignature. Used by verifySignedInfo to avoid duplicating
+	// the canonicalization logic.
+	canonicalSignedInfo  []byte
+}
+
+// SetCanonicalSignedInfo stores the canonicalized SignedInfo bytes.
+func (s *Signature) SetCanonicalSignedInfo(bytes []byte) {
+	s.canonicalSignedInfo = bytes
+}
+
+// CanonicalSignedInfo returns the previously stored canonical SignedInfo bytes,
+// or nil if not yet computed.
+func (s *Signature) CanonicalSignedInfo() []byte {
+	return s.canonicalSignedInfo
 }
 
 // SetUnderlyingElement will be called with a reference to the Element this Signature
