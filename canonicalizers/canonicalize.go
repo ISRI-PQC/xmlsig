@@ -2,6 +2,7 @@ package canonicalizers
 
 import (
 	"sort"
+	"strings"
 
 	"cyber.ee/agile/xmlsig/etreeutils"
 	"cyber.ee/agile/xmlsig/spec"
@@ -150,6 +151,7 @@ const nsSpace = "xmlns"
 // TODO(russell_h): This is very similar to excCanonicalPrep - perhaps they should
 // be unified into one parameterized function?
 func CanonicalPrep(el *etree.Element, seenSoFar map[string]struct{}, strip bool, comments bool) *etree.Element {
+	sanitizeNullBytes(el)
 	_seenSoFar := make(map[string]struct{})
 	for k, v := range seenSoFar {
 		_seenSoFar[k] = v
@@ -192,6 +194,26 @@ func CanonicalPrep(el *etree.Element, seenSoFar map[string]struct{}, strip bool,
 	}
 
 	return ne
+}
+
+// sanitizeNullBytes replaces all \x00 (null) characters in element text content,
+// attributes, and comments with a space. This prevents attackers from crafting
+// documents where the human-readable form differs from the hashed form.
+// See: https://owasp.org/www-community/vulnerabilities/XML_External_Entity_(XXE)_Processing
+func sanitizeNullBytes(el *etree.Element) {
+	// Strip null bytes from tag-space content (text nodes, CDATA, comments)
+	for _, child := range el.Child {
+		switch c := child.(type) {
+		case *etree.CharData:
+			c.Data = strings.ReplaceAll(c.Data, "\x00", " ")
+		case *etree.Comment:
+			c.Data = strings.ReplaceAll(c.Data, "\x00", " ")
+		}
+	}
+	// Strip null bytes from attribute values
+	for i := range el.Attr {
+		el.Attr[i].Value = strings.ReplaceAll(el.Attr[i].Value, "\x00", " ")
+	}
 }
 
 func CanonicalSerialize(el *etree.Element) ([]byte, error) {

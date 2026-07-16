@@ -80,7 +80,7 @@ func (ctx *ValidationContext) transform(
 
 		switch spec.XMLCanonicalizationAlgorithmID(algo) {
 		case spec.EnvelopedSignatureAlgorithmId:
-			el.RemoveChildAt(sig.UnderlyingElement().Index())
+			removeSignatureElement(el)
 
 		case spec.CanonicalXML10ExclusiveAlgorithmId:
 			var prefixList string
@@ -278,6 +278,17 @@ references_loop:
 	}
 
 	return validated, nil
+}
+
+// removeSignatureElement removes the first <Signature> child from el.
+// Used exclusively for the enveloped-signature transform during validation.
+func removeSignatureElement(el *etree.Element) {
+	for i, child := range el.Child {
+		if elem, ok := child.(*etree.Element); ok && elem.Tag == spec.SignatureTag {
+			el.RemoveChildAt(i)
+			break
+		}
+	}
 }
 
 // In most places, we use etree Elements, but while deserializing the Signature, we use
