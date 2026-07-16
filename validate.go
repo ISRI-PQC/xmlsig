@@ -105,7 +105,7 @@ func (ctx *ValidationContext) transform(
 			canonicalizer = canonicalizers.MakeC14N10WithCommentsCanonicalizer()
 
 		default:
-			return nil, errors.New("unknown transform algorithm: " + algo)
+			return nil, fmt.Errorf("xmldsig: unknown transform algorithm: %s", algo)
 		}
 	}
 
@@ -124,7 +124,7 @@ func (ctx *ValidationContext) digestElement(el *etree.Element, digestAlgorithmId
 
 	digestAlgorithm, ok := spec.XMLDigestAlgorithmIdentifierToCryptoHash[spec.XMLDigestAlgorithmID(digestAlgorithmId)]
 	if !ok {
-		return nil, errors.New("Unknown digest algorithm: " + digestAlgorithmId)
+		return nil, fmt.Errorf("xmldsig: unknown digest algorithm: %s", digestAlgorithmId)
 	}
 
 	hash := digestAlgorithm.New()
@@ -169,7 +169,7 @@ func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMet
 
 func (ctx *ValidationContext) validateSignature(el *etree.Element, sig *spec.Signature, cert []byte) ([]*etree.Element, error) {
 	validated := make([]*etree.Element, 0, len(sig.SignedInfo.References))
-	// Find the first reference which references the top-level element
+	// Find the first reference which references the top level element
 references_loop:
 	for _, ref := range sig.SignedInfo.References {
 		referencedEl := el.Copy()
@@ -195,7 +195,7 @@ references_loop:
 			}
 			referencedEl = el.FindElementPath(path)
 			if referencedEl == nil {
-				return nil, errors.New("error finding referenced element: " + rawPath)
+				return nil, fmt.Errorf("xmldsig: error finding referenced element: %s", rawPath)
 			}
 		}
 
@@ -224,11 +224,11 @@ references_loop:
 				return nil, fmt.Errorf("error capturing element context: %w", err)
 			}
 
-			// Finally detatch the element in order to capture all of the namespace
+			// Finally dettach the element in order to capture all of the namespace
 			// declarations in the scope we've constructed.
 			referencedEl, err = etreeutils.NSDetatch(digestNSCtx, referencedEl.Copy())
 			if err != nil {
-				return nil, fmt.Errorf("error detatching element: %w", err)
+				return nil, fmt.Errorf("error detaching element: %w", err)
 			}
 		}
 
@@ -245,7 +245,7 @@ references_loop:
 			return nil, fmt.Errorf("error decoding digest value: %w", err)
 		}
 
-		if !bytes.Equal(digest, decodedDigestValue) {
+		if subtle.ConstantTimeCompare(digest, decodedDigestValue) != 1 {
 			return nil, fmt.Errorf("digest is not valid for '%s'", ref.URI)
 		}
 

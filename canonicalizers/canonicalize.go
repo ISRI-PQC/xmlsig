@@ -184,17 +184,6 @@ func CanonicalPrep(el *etree.Element, seenSoFar map[string]struct{}, strip bool,
 		}
 	}
 
-	if !comments {
-		c := 0
-		for c < len(ne.Child) {
-			if _, ok := ne.Child[c].(*etree.Comment); ok {
-				ne.RemoveChildAt(c)
-			} else {
-				c++
-			}
-		}
-	}
-
 	for i, token := range ne.Child {
 		childElement, ok := token.(*etree.Element)
 		if ok {

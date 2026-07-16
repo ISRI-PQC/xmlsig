@@ -38,7 +38,7 @@ var _ XMLSignatureSignerModule = (*standardCryptoSignerModule)(nil)
 
 func NewXMLSignatureSignerModule(signer crypto.Signer, hashAlgo crypto.Hash) (XMLSignatureSignerModule, error) {
 	if signer == nil {
-		return nil, errors.New("signer cannot be nil")
+		return nil, errors.New("xmldsig: signer cannot be nil")
 	}
 	return &standardCryptoSignerModule{signer, hashAlgo}, nil
 }
@@ -74,15 +74,6 @@ func (m standardCryptoSignerModule) getXMLSignatureAlgorithmID() (algoId spec.XM
 
 func (m standardCryptoSignerModule) signSignedInfo(signedInfo []byte) (sig []byte, err error) {
 	return crypto.SignMessage(m.signer, rand.Reader, signedInfo, m.hashAlgo)
-	// switch key := signer.(type) {
-	//     // XMLDSIG allows only RSA PKCS#1
-	//     case *rsa.PrivateKey:
-	//     case *ecdsa.PrivateKey:
-	//         d := hashAlgo.New()
-	//         d.Write(dataToHashAndSign)
-	//         return key.Sign(rand.Reader, d.Sum(nil), hashAlgo)
-	// }
-	// return nil, errors.New("xmldsig: unknown crypto.Signer, implement it in xmldsig/crypto.go")
 }
 // ===
 
@@ -113,6 +104,12 @@ func (m standardCryptoVerifierModule) validateCertificate(cert []byte) error {
 }
 
 func (m standardCryptoVerifierModule) verifySignedInfo(signedInfo, cert, sig []byte, algoId spec.XMLSignatureAlgorithmID) error {
+	// Reject SHA-1 signature methods consistently with the signer path
+	switch algoId {
+	case spec.RSASHA1SignatureMethod, spec.ECDSASHA1SignatureMethod:
+		return errors.New("xmldsig: SHA-1 is not allowed as signature hash algorithm")
+	}
+
 	var certAlgo x509.SignatureAlgorithm
 	switch algoId {
 	case spec.RSASHA1SignatureMethod:

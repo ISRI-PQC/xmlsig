@@ -50,15 +50,6 @@ func NewXMLSignatureBuilder() *XMLSignatureBuilder {
 	}
 }
 
-// func (b *XMLSignatureBuilder) GetCerts() [][]byte {
-// 	// deep copy to prevent modifying b.certs
-// 	c := make([][]byte, len(b.certs))
-// 	for i, cert := range b.certs {
-// 		c[i] = make([]byte, len(cert))
-// 		copy(c[i], cert)
-// 	}
-// 	return c
-// }
 
 func (b *XMLSignatureBuilder) WithIdAttribute(idAttribute string) *XMLSignatureBuilder {
 	b.IdAttribute = idAttribute
@@ -160,7 +151,7 @@ func (b *XMLSignatureBuilder) buildExternalReference(uri string) *etree.Element 
 
 	// Reference/DigestValue
 	ref.CreateElement(spec.DigestValueTag).SetText(base64.StdEncoding.EncodeToString(digestValue))
-	return nil
+	return ref
 }
 
 // Returns the signature element. If parent was set, it will have the signature appended to it in memory.
@@ -536,7 +527,7 @@ func (b *XMLSignatureBuilder) canonicalizeAndDigestElement(el *etree.Element) ([
 
 	digestAlgorithm, ok := spec.XMLDigestAlgorithmIdentifierToCryptoHash[b.digestMethod]
 	if !ok {
-		return nil, errors.New("xmldsig: unknown digest algorithm: " + b.digestMethod.String())
+		return nil, fmt.Errorf("xmldsig: unknown digest algorithm: %s", b.digestMethod.String())
 	}
 
 	hash := digestAlgorithm.New()
