@@ -15,6 +15,7 @@ import (
 	"cyber.ee/agile/xmlsig"
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
+	lfdsig "github.com/lafriks/go-xmldsig/v2"
 )
 
 // Helper function to create test signing context
@@ -55,6 +56,82 @@ func createSignatureBuilder(t *testing.T) (*xmlsig.XMLSignatureBuilder, xmlsig.X
 	return b, module, certBytes
 }
 
+// libResult records whether a given external library validated successfully,
+// and why it was skipped when it didn't.
+type libResult struct {
+	Lib     string
+	Passed  bool
+	Skipped string // empty when Passed is true
+}
+
+// validateWithBothLibraries serialises *root to XML and attempts validation
+// against both external libraries (if supported for the given signature mode).
+// It returns a slice describing the outcome per library.
+//
+// Modes:
+//
+//	"enveloped"  – signature embedded as a child of the signed element
+//	"enveloping" – signature wraps the data (signature IS the root element)
+//	"detached"   – signature references an external resource
+func validateWithBothLibraries(t *testing.T, root *etree.Element, certBytes []byte, mode string) []libResult {
+	t.Helper()
+
+	serialized, err := etree.NewDocumentWithRoot(root).WriteToString()
+	requireNoErr(t, "serialize signed XML", err)
+
+	valDoc := etree.NewDocument()
+	requireNoErr(t, "parse serialized XML", valDoc.ReadFromString(serialized))
+
+	cert, perr := x509.ParseCertificate(certBytes)
+	requireNoErr(t, "parse certificate", perr)
+
+	var results []libResult
+
+	// ---- dsig (russellhaering/goxmldsig) ---------------------------------
+	dsigRes := libResult{Lib: "goxmldsig (russellhaering)"}
+	switch mode {
+	case "enveloped":
+		ctx := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{
+			Roots: []*x509.Certificate{cert},
+		})
+		_, verr := ctx.Validate(valDoc.Root())
+		dsigRes.Passed = (verr == nil)
+	case "enveloping":
+		dsigRes.Skipped = "expects enveloped signatures only (ErrMissingSignature)"
+	default:
+		dsigRes.Skipped = fmt.Sprintf("unsupported mode %q", mode)
+	}
+	results = append(results, dsigRes)
+
+	// ---- lfdsig (lafriks/go-xmldsig/v2) ----------------------------------
+	lfdsigRes := libResult{Lib: "go-xmldsig (lafriks)"}
+	switch mode {
+	case "enveloped":
+		ctx := lfdsig.NewDefaultValidationContext(&lfdsig.MemoryX509CertificateStore{
+			Roots: []*x509.Certificate{cert},
+		})
+		_, verr := ctx.Validate(valDoc.Root())
+		lfdsigRes.Passed = (verr == nil)
+	case "enveloping":
+		ctx := lfdsig.NewDefaultValidationContext(&lfdsig.MemoryX509CertificateStore{
+			Roots: []*x509.Certificate{cert},
+		})
+		_, verr := ctx.Validate(valDoc.Root())
+		lfdsigRes.Passed = (verr == nil)
+	default:
+		lfdsigRes.Skipped = fmt.Sprintf("unsupported mode %q", mode)
+	}
+	results = append(results, lfdsigRes)
+
+	return results
+}
+
+func requireNoErr(t *testing.T, msg string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: %v", msg, err)
+	}
+}
 func TestSign_EnvelopedSignature(t *testing.T) {
 	tests := []struct {
 		name string
@@ -132,15 +209,16 @@ func TestSign_EnvelopedSignature(t *testing.T) {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
 
-			// Validate with external library
-			cert, _ := x509.ParseCertificate(certBytes)
-			ctx := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{
-				Roots: []*x509.Certificate{cert},
-			})
-
-			_, err = ctx.Validate(validationDoc.Root())
-			if err != nil {
-				t.Fatalf("Failed to validate signature with external library: %v", err)
+			// Validate with both external libraries
+			res := validateWithBothLibraries(t, doc.Root(), certBytes, "enveloped")
+			for _, r := range res {
+				if r.Skipped != "" {
+					t.Logf("[%s] skipped: %s", r.Lib, r.Skipped)
+				} else if !r.Passed {
+					t.Errorf("[%s] validation failed", r.Lib)
+				} else {
+					t.Logf("[%s] OK", r.Lib)
+				}
 			}
 		})
 	}
@@ -238,15 +316,16 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
 
-			// Validate with external library
-			cert, _ := x509.ParseCertificate(certBytes)
-			ctx := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{
-				Roots: []*x509.Certificate{cert},
-			})
-
-			_, err = ctx.Validate(validationDoc.Root())
-			if err != nil {
-				t.Fatalf("Failed to validate signature with external library: %v", err)
+			// Validate with both external libraries
+			res := validateWithBothLibraries(t, sig, certBytes, "enveloping")
+			for _, r := range res {
+				if r.Skipped != "" {
+					t.Logf("[%s] skipped: %s", r.Lib, r.Skipped)
+				} else if !r.Passed {
+					t.Errorf("[%s] validation failed", r.Lib)
+				} else {
+					t.Logf("[%s] OK", r.Lib)
+				}
 			}
 		})
 	}

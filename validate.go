@@ -461,8 +461,16 @@ func (ctx *ValidationContext) processKeyInfo(sig *spec.Signature) (trustedCert [
 		}
 		return nil, fmt.Errorf("xmldsig: KeyInfo contains %s but no X509Data — current implementatin can not derive trusted verification material", joinStrings(typeNames, ", "))
 	}
-
-	return nil, fmt.Errorf("signature contains no KeyInfo with X509Data")
+	// No KeyInfo present. Fall back to the trusted certificate store.
+	switch n := len(ctx.TrustedCertificates); n {
+	case 0:
+		return nil, errors.New("signature contains no KeyInfo with X509Data and no trusted certificates")
+	case 1:
+		// Implicit trust: exactly one cert in the store is assumed valid.
+		return ctx.TrustedCertificates[0], nil
+	default:
+		return nil, fmt.Errorf("no KeyInfo and multiple (%d) trusted certificates — unable to select verification material", n)
+}
 }
 
 // pinAndValidate compares the extracted cert against the trusted store and validates it.

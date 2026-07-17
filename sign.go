@@ -379,32 +379,17 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		// /SignedInfo/Reference/DigestValue
 		elementToDigest := elementToReference.Copy()
 
-		if !b.canonicalizer.IsExclusive() {
-			// When using non-exclusive canonicalization, the canonical form
-			// of the element must declare all namespaces that are in scope at it's final
-			// enveloped location in the document. In order to do that, we're going to construct
-			// a series of cascading NSContexts to capture namespace declarations:
-
-			// // First get the context surrounding the element we are signing.
-			// rootNSCtx, err := etreeutils.NSBuildParentContext(elementToReference)
-			// if err != nil {
-			// 	return nil, fmt.Errorf("error building context: %w", err)
-			// }
-
-			// // Then capture any declarations on the element itself.
-			// elementNSCtx, err := rootNSCtx.SubContext(elementToReference)
-			// if err != nil {
-			// 	return nil, fmt.Errorf("error building context: %w", err)
-			// }
-
-			// // Finally detatch the element in order to capture all of the namespace
-			// // declarations in the scope we've constructed.
-			// elementToDigest, err = etreeutils.NSDetatch(elementNSCtx, elementToReference)
-			// if err != nil {
-			// 	return nil, fmt.Errorf("error detatching element: %w", err)
-			// }
-			canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(elementToReference, elementToReference)
+	if !b.canonicalizer.IsExclusive() {
+		// CollectAllNamespacesForNonExclusiveCanonicalizer returns a detached copy
+		// of the target element enriched with all in-scope namespace declarations.
+		var err error
+		elementToDigest, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(
+			elementToReference, elementToDigest,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("error collecting namespaces: %w", err)
 		}
+	}
 
 		digest, err := b.canonicalizeAndDigestElement(elementToDigest)
 		if err != nil {
