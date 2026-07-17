@@ -6,8 +6,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
-	"encoding/base64"
 	"fmt"
 	"math/big"
 	"strings"
@@ -16,7 +14,7 @@ import (
 
 	"cyber.ee/agile/xmlsig"
 	"github.com/beevik/etree"
-	dsig "github.com/lafriks/go-xmldsig/v2"
+	dsig "github.com/russellhaering/goxmldsig"
 )
 
 // Helper function to create test signing context
@@ -130,7 +128,7 @@ func TestSign_EnvelopedSignature(t *testing.T) {
 
 			// Validate the signature
 			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
-			if _, err := vc.Validate(validationDoc.Root()); err != nil {
+			if err := vc.Validate(validationDoc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
 
@@ -236,7 +234,7 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 
 			// Validate the signature
 			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
-			if _, err := vc.Validate(validationDoc.Root()); err != nil {
+			if err := vc.Validate(validationDoc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
 
@@ -327,7 +325,7 @@ func TestSign_DetachedSignature(t *testing.T) {
 
 			// // Validate the signature
 			// vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
-			// if _, err := vc.Validate(validationDoc.Root()); err != nil {
+			// if err := vc.Validate(validationDoc.Root()); err != nil {
 			// 	t.Fatalf("Failed to validate signature: %v", err)
 			// }
 		})
@@ -393,7 +391,7 @@ func TestSign_MixedSignature(t *testing.T) {
 
 	// Validate the signature
 	vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
-	if _, err := vc.Validate(doc.Root()); err != nil {
+	if err := vc.Validate(doc.Root()); err != nil {
 		t.Fatalf("Failed to validate signature: %v", err)
 	}
 
@@ -456,7 +454,7 @@ func TestSign_NamespaceHandling(t *testing.T) {
 
 			// Validate the signature
 			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
-			if _, err := vc.Validate(doc.Root()); err != nil {
+			if err := vc.Validate(doc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
 
@@ -499,7 +497,7 @@ func TestSign_SpecialCases(t *testing.T) {
 
 		// Validate the signature
 		vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
-		if _, err := vc.Validate(doc.Root()); err != nil {
+		if err := vc.Validate(doc.Root()); err != nil {
 			t.Fatalf("Failed to validate signature: %v", err)
 		}
 	})
@@ -569,7 +567,7 @@ func TestSign_PerformanceWithLargeDocuments(t *testing.T) {
 
 	// Validate the signature
 	vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
-	if _, err := vc.Validate(doc.Root()); err != nil {
+	if err := vc.Validate(doc.Root()); err != nil {
 		t.Fatalf("Failed to validate signature: %v", err)
 	}
 }
@@ -639,7 +637,7 @@ func TestKeyInfo_VerificationRequiresX509Data(t *testing.T) {
 	// Even with a single trusted cert, validation must reject because
 	// KeyInfo contains no X509Data to extract a certificate from.
 	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER})
-	_, err = ctx.Validate(doc.Root())
+	err = ctx.Validate(doc.Root())
 	if err == nil {
 		t.Fatal("expected validation to fail for KeyName-only KeyInfo")
 	}
@@ -674,7 +672,7 @@ func TestKeyInfo_AbsentKeyInfoWithSingleCert(t *testing.T) {
 
 	// Validation with single trusted cert should succeed.
 	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER})
-	_, err = ctx.Validate(doc.Root())
+	err = ctx.Validate(doc.Root())
 	if err != nil {
 		t.Fatalf("expected validation to succeed with absent KeyInfo + single cert: %v", err)
 	}
@@ -705,7 +703,7 @@ func TestKeyInfo_AbsentKeyInfoWithMultipleCerts(t *testing.T) {
 
 	// Two trusted certs -- should fail.
 	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER, certDER})
-	_, err = ctx.Validate(doc.Root())
+	err = ctx.Validate(doc.Root())
 	if err == nil {
 		t.Fatal("expected validation to fail with absent KeyInfo + multiple certs")
 	}
@@ -749,12 +747,9 @@ func TestKeyInfo_X509DataStillWorks(t *testing.T) {
 
 	// Full roundtrip validation must succeed.
 	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER})
-	result, err := ctx.Validate(doc.Root())
+	err = ctx.Validate(doc.Root())
 	if err != nil {
 		t.Fatalf("validation failed: %v", err)
-	}
-	if len(result) == 0 {
-		t.Fatal("expected at least one validated element")
 	}
 }
 
@@ -788,209 +783,8 @@ func TestKeyInfo_KeyNamePlusX509Data(t *testing.T) {
 
 	// Validation succeeds using X509Data.
 	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER})
-	_, err = ctx.Validate(doc.Root())
+	err = ctx.Validate(doc.Root())
 	if err != nil {
 		t.Fatalf("validation failed: %v", err)
-	}
-}
-
-// =============================================================================
-// Tests for MAJOR-S-005 Part 2: Inline RSA Public Key (KeyValue) verification
-// =============================================================================
-
-// TestKeyInfo_RSAKeyValue_Integration verifies that a signature carrying
-// an inline KeyValue/RSAKeyValue (instead of X509Data) validates correctly.
-// The signature is created with a certificate, then the X509Data is replaced
-// with the DER-encoded public key extracted from the certificate.
-func TestKeyInfo_RSAKeyValue_Integration(t *testing.T) {
-	// Generate an RSA keypair
-	sk, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("Failed to generate RSA key: %v", err)
-	}
-
-	// Self-signed certificate for signing
-	template := x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject: pkix.Name{
-			CommonName: "Test Inline Key",
-		},
-		NotBefore:             time.Now().Add(-1 * time.Hour),
-		NotAfter:              time.Now().AddDate(1, 0, 0),
-		SignatureAlgorithm:    x509.SHA256WithRSA,
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-	}
-	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &sk.PublicKey, sk)
-	if err != nil {
-		t.Fatalf("Failed to create certificate: %v", err)
-	}
-
-	// Step 1: Create a normal signature with X509Data
-	doc := etree.NewDocument()
-	doc.ReadFromString(`<Root xmlns="urn:test"><Data>InlineKeyTest</Data></Root>`)
-
-	builder, signerModule, _ := createSignatureBuilder(t)
-	builder.WithCerts([][]byte{certDER})
-
-	sigEl, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
-	if err != nil {
-		t.Fatalf("Failed to sign: %v", err)
-	}
-
-	// Step 2: Replace X509Data with KeyValue/RSAKeyValue
-	keyInfo := sigEl.FindElement("./ds:KeyInfo")
-	if keyInfo == nil {
-		t.Fatal("expected KeyInfo element")
-	}
-
-	// Extract the public key from the certificate
-	x509Cert, err := x509.ParseCertificate(certDER)
-	if err != nil {
-		t.Fatalf("Failed to parse certificate: %v", err)
-	}
-	rsaPub, ok := x509Cert.PublicKey.(*rsa.PublicKey)
-	if !ok {
-		t.Fatal("certificate does not contain an RSA public key")
-	}
-
-	// Marshal as PKCS#1 RSAPublicKey and split into ASN.1 INTEGERs
-	rsapk := x509.MarshalPKCS1PublicKey(rsaPub)
-	// Walk the PKCS#1 SEQUENCE to extract modulus and exponent INTEGERs
-	var seq asn1.RawValue
-	_, err = asn1.Unmarshal(rsapk, &seq)
-	if err != nil {
-		t.Fatalf("Failed to unmarshal PKCS#1 RSAPublicKey: %v", err)
-	}
-	var modulusRaw, exponentRaw asn1.RawValue
-	rest, err := asn1.Unmarshal(seq.Bytes, &modulusRaw)
-	if err != nil {
-		t.Fatalf("Failed to unmarshal modulus: %v", err)
-	}
-	_, err = asn1.Unmarshal(rest, &exponentRaw)
-	if err != nil {
-		t.Fatalf("Failed to unmarshal exponent: %v", err)
-	}
-	modDER := modulusRaw.FullBytes
-	expDER := exponentRaw.FullBytes
-
-
-	// Build KeyValue element with base64-encoded ASN.1 DER INTEGERs
-	kv := etree.NewElement("ds:KeyValue")
-	rssaKey := etree.NewElement("ds:RSAPublicKey")
-	kv.AddChild(rssaKey)
-	modEl := etree.NewElement("ds:Modulus")
-	rssaKey.AddChild(modEl)
-	modEl.SetText(base64.StdEncoding.EncodeToString(modDER))
-	expEl := etree.NewElement("ds:Exponent")
-	rssaKey.AddChild(expEl)
-	expEl.SetText(base64.StdEncoding.EncodeToString(expDER))
-	// Replace X509Data with KeyValue
-	x509Data := keyInfo.FindElement("./ds:X509Data")
-	if x509Data != nil {
-		keyInfo.RemoveChild(x509Data)
-	}
-	keyInfo.AddChild(kv)
-
-	// Serialize and re-parse
-	signedXML, err := doc.WriteToString()
-	if err != nil {
-		t.Fatalf("Failed to export signed XML: %v", err)
-	}
-	t.Logf("MODIFIED XML:\n%s", signedXML)
-
-	// Step 3: Validate with inline RSA key (no trusted certs needed!)
-	validationDoc := etree.NewDocument()
-	if err := validationDoc.ReadFromString(signedXML); err != nil {
-		t.Fatalf("Failed to parse signed XML for validation: %v", err)
-	}
-
-	vc := xmlsig.NewDefaultValidationContext(nil)
-	result, err := vc.Validate(validationDoc.Root())
-	if err != nil {
-		t.Fatalf("validation with inline RSA key failed: %v", err)
-	}
-	if len(result) == 0 {
-		t.Fatal("expected at least one validated element")
-	}
-}
-
-// TestKeyInfo_RSAKeyValue_RejectsTamperedSignature verifies that tampering
-// with the signed content causes validation to fail even with a valid inline key.
-func TestKeyInfo_RSAKeyValue_RejectsTamperedSignature(t *testing.T) {
-	sk, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("Failed to generate RSA key: %v", err)
-	}
-
-	template := x509.Certificate{
-		SerialNumber:        big.NewInt(1),
-		Subject:             pkix.Name{CommonName: "Test"},
-		NotBefore:           time.Now().Add(-1 * time.Hour),
-		NotAfter:            time.Now().AddDate(1, 0, 0),
-		SignatureAlgorithm:  x509.SHA256WithRSA,
-		KeyUsage:            x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-	}
-	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &sk.PublicKey, sk)
-	if err != nil {
-		t.Fatalf("Failed to create certificate: %v", err)
-	}
-
-	doc := etree.NewDocument()
-	doc.ReadFromString(`<Root xmlns="urn:test"><Data>TamperMe</Data></Root>`)
-
-	builder, signerModule, _ := createSignatureBuilder(t)
-	builder.WithCerts([][]byte{certDER})
-
-	_, err = builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
-	if err != nil {
-		t.Fatalf("Failed to sign: %v", err)
-	}
-
-	// Replace X509Data with KeyValue
-	lastChild := doc.Root().ChildElements()[len(doc.Root().ChildElements())-1]
-	keyInfo := lastChild.FindElement("./ds:KeyInfo")
-	x509Data := keyInfo.FindElement("./ds:X509Data")
-	keyInfo.RemoveChild(x509Data)
-
-	x509Cert, _ := x509.ParseCertificate(certDER)
-	rsaPub := x509Cert.PublicKey.(*rsa.PublicKey)
-	rsapk := x509.MarshalPKCS1PublicKey(rsaPub)
-	var pubKey struct {
-		Modulus  *big.Int `asn1:"tag:0"`
-		Exponent *big.Int `asn1:"tag:1"`
-	}
-	_, _ = asn1.Unmarshal(rsapk, &pubKey)
-	modDER, _ := asn1.Marshal(pubKey.Modulus)
-	expDER, _ := asn1.Marshal(pubKey.Exponent)
-
-	kv := etree.NewElement("ds:KeyValue")
-	rssaKeyEl := etree.NewElement("ds:RSAPublicKey")
-	kv.AddChild(rssaKeyEl)
-	modEl2 := etree.NewElement("ds:Modulus")
-	rssaKeyEl.AddChild(modEl2)
-	modEl2.SetText(base64.StdEncoding.EncodeToString(modDER))
-	expEl2 := etree.NewElement("ds:Exponent")
-	rssaKeyEl.AddChild(expEl2)
-	expEl2.SetText(base64.StdEncoding.EncodeToString(expDER))
-	keyInfo.AddChild(kv)
-
-	// Tamper with the signed content
-	for _, child := range doc.Root().ChildElements() {
-		if child.Tag == "Data" {
-			child.SetText("TAMPERED!")
-			break
-		}
-	}
-
-	signedXML, _ := doc.WriteToString()
-	validationDoc := etree.NewDocument()
-	validationDoc.ReadFromString(signedXML)
-
-	vc := xmlsig.NewDefaultValidationContext(nil)
-	_, err = vc.Validate(validationDoc.Root())
-	if err == nil {
-		t.Fatal("expected validation to fail for tampered content")
 	}
 }

@@ -2,16 +2,11 @@ package xmlsig
 
 import (
 	"bytes"
-	"crypto"
-	"crypto/rsa"
 	"crypto/subtle"
-	"encoding/asn1"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"math/big"
 	"regexp"
-	"strings"
 
 	"cyber.ee/agile/xmlsig/canonicalizers"
 	"cyber.ee/agile/xmlsig/etreeutils"
@@ -50,21 +45,22 @@ func NewDefaultValidationContext(trustedCerts [][]byte) *ValidationContext {
 
 // Validate verifies that the passed element contains a valid enveloped signature
 // matching a currently-valid certificate in the context's CertificateStore.
-func (ctx *ValidationContext) Validate(el *etree.Element) ([]*etree.Element, error) {
+// Returns validated
+func (ctx *ValidationContext) Validate(el *etree.Element) error {
 	// Make a copy of the element to avoid mutating the one we were passed.
 	el = el.Copy()
 
 	sig, err := ctx.findSignature(el)
 	if err != nil {
-		return nil, fmt.Errorf("error finding signature: %w", err)
+		return fmt.Errorf("error finding signature: %w", err)
 	}
 
-	cert, pubKey, err := ctx.verifyCertificate(sig)
+	cert, err := ctx.processKeyInfo(sig)
 	if err != nil {
-		return nil, fmt.Errorf("error verifying certificate: %w", err)
+		return fmt.Errorf("error verifying certificate: %w", err)
 	}
 
-	return ctx.validateSignature(el, sig, cert, pubKey)
+	return ctx.validateSignature(el, sig, cert)
 }
 
 // Transform returns a new element equivalent to the passed root el, but with
@@ -73,7 +69,6 @@ func (ctx *ValidationContext) Validate(el *etree.Element) ([]*etree.Element, err
 // The functionality of transform is currently very limited and purpose-specific.
 func (ctx *ValidationContext) transform(
 	el *etree.Element,
-	sig *spec.Signature,
 	ref *spec.Reference) (canonicalizers.Canonicalizer, error) {
 	transforms := ref.Transforms.Transforms
 
@@ -146,9 +141,9 @@ func (ctx *ValidationContext) digestElement(el *etree.Element, digestAlgorithmId
 	return hash.Sum(nil), nil
 }
 
-func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMethodId string, cert []byte, pubKey crypto.PublicKey, decodedSignature []byte) error {
+func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMethodId string, cert []byte, decodedSignature []byte) error {
 	// Use the canonical SignedInfo bytes computed during findSignature.
-	// This ensures we verify against the SAME bytes that were signed (B-003 fix).
+	// This ensures we verify against the SAME bytes that were signed.
 	canonicalSignedInfo := sig.CanonicalSignedInfo()
 	if canonicalSignedInfo == nil {
 		// Defensive fallback: recompute if somehow not available.
@@ -165,15 +160,17 @@ func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMet
 		if signedInfo == nil {
 			return errors.New("missing SignedInfo")
 		}
-		canonicalSignedInfo, err = canonicalizers.CanonicalSerialize(signedInfo)
+		// Determine canonicalization algorithm from SignedInfo
+		c14nMethod := signedInfo.FindElement("./ds:CanonicalizationMethod")
+		var canonAlg spec.XMLCanonicalizationAlgorithmID
+		if c14nMethod != nil {
+			alg := c14nMethod.SelectAttrValue(spec.AlgorithmAttr, "")
+			canonAlg = spec.XMLCanonicalizationAlgorithmID(alg)
+		}
+		canonicalSignedInfo, err = canonicalizers.CanonicalizeSignedInfo(signedInfo, canonAlg, nsCtx)
 		if err != nil {
 			return err
 		}
-	}
-
-	// Propagate the raw public key to the crypto module for inline-key verification.
-	if stm, ok := ctx.verifier.(*standardCryptoVerifierModule); ok {
-		stm.PubKey = pubKey
 	}
 
 	err := ctx.verifier.verifySignedInfo(canonicalSignedInfo, cert, decodedSignature, spec.XMLSignatureAlgorithmID(signatureMethodId))
@@ -184,15 +181,13 @@ func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMet
 	return nil
 }
 
-func (ctx *ValidationContext) validateSignature(el *etree.Element, sig *spec.Signature, cert []byte, pubKey crypto.PublicKey) ([]*etree.Element, error) {
-	validated := make([]*etree.Element, 0, len(sig.SignedInfo.References))
-	// Find the first reference which references the top level element
+func (ctx *ValidationContext) validateSignature(el *etree.Element, sig *spec.Signature, cert []byte) error {
 references_loop:
 	for _, ref := range sig.SignedInfo.References {
-		referencedEl := el.Copy()
+		elContainingSig := el.Copy()
 
-		if ref.URI != "" &&
-			(ref.URI[0] != '#' || referencedEl.SelectAttrValue(ctx.IdAttribute, "") != ref.URI[1:]) {
+		// Only look up a referenced element if the URI actually points somewhere else.
+		if ref.URI != "" && (ref.URI[0] != '#' || elContainingSig.SelectAttrValue(ctx.IdAttribute, "") != ref.URI[1:]) {
 			var rawPath string
 
 			switch ref.URI[0] {
@@ -208,85 +203,87 @@ references_loop:
 			}
 			path, err := etree.CompilePath(rawPath)
 			if err != nil {
-				return nil, fmt.Errorf("error compiling path: %w", err)
+				return fmt.Errorf("error compiling path: %w", err)
 			}
-			referencedEl = el.FindElementPath(path)
-			if referencedEl == nil {
-				return nil, fmt.Errorf("xmldsig: error finding referenced element: %s", rawPath)
+			elContainingSig = el.FindElementPath(path)
+			if elContainingSig == nil {
+				return fmt.Errorf("xmldsig: error finding referenced element: %s", rawPath)
 			}
 		}
 
 		// Perform all transformations listed in the 'SignedInfo'
 		// Basically, this means removing the 'SignedInfo' and returning canonicalizer
-		canonicalizer, err := ctx.transform(referencedEl, sig, &ref)
+		canonicalizer, err := ctx.transform(elContainingSig, &ref)
 		if err != nil {
-			return nil, fmt.Errorf("error transforming element: %w", err)
+			return fmt.Errorf("error transforming element: %w", err)
 		}
 
-		if alg := canonicalizer.Algorithm(); alg == spec.CanonicalXML11AlgorithmId || alg == spec.CanonicalXML11WithCommentsAlgorithmId {
-			// When using xml-c14n11 (ie, non-exclusive canonicalization) the canonical form
-			// of the element must declare all namespaces that are in scope at it's final
-			// enveloped location in the document. In order to do that, we're going to construct
-			// a series of cascading NSContexts to capture namespace declarations:
-
-			// First get the context surrounding the element we are signing.
-			rootNSCtx, err := etreeutils.NSBuildParentContext(referencedEl)
-			if err != nil {
-				return nil, fmt.Errorf("error building parent context: %w", err)
-			}
-
-			// Then capture any declarations on the element itself.
-			digestNSCtx, err := rootNSCtx.SubContext(referencedEl)
-			if err != nil {
-				return nil, fmt.Errorf("error capturing element context: %w", err)
-			}
-
-			// Finally dettach the element in order to capture all of the namespace
-			// declarations in the scope we've constructed.
-			referencedEl, err = etreeutils.NSDetatch(digestNSCtx, referencedEl.Copy())
-			if err != nil {
-				return nil, fmt.Errorf("error detatching element: %w", err)
-			}
+		if !canonicalizer.IsExclusive() {
+            elContainingSig, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(elContainingSig, elContainingSig)
 		}
+
+		// if alg := canonicalizer.Algorithm(); alg == spec.CanonicalXML11AlgorithmId || alg == spec.CanonicalXML11WithCommentsAlgorithmId {
+		// 	// When using xml-c14n11 (ie, non-exclusive canonicalization) the canonical form
+		// 	// of the element must declare all namespaces that are in scope at it's final
+		// 	// enveloped location in the document. In order to do that, we're going to construct
+		// 	// a series of cascading NSContexts to capture namespace declarations:
+
+		// 	// First get the context surrounding the element we are signing.
+		// 	rootNSCtx, err := etreeutils.NSBuildParentContext(elContainingSig)
+		// 	if err != nil {
+		// 		return nil, fmt.Errorf("error building parent context: %w", err)
+		// 	}
+
+		// 	// Then capture any declarations on the element itself.
+		// 	digestNSCtx, err := rootNSCtx.SubContext(elContainingSig)
+		// 	if err != nil {
+		// 		return nil, fmt.Errorf("error capturing element context: %w", err)
+		// 	}
+
+		// 	// Finally dettach the element in order to capture all of the namespace
+		// 	// declarations in the scope we've constructed.
+		// 	elContainingSig, err = etreeutils.NSDetatch(digestNSCtx, elContainingSig.Copy())
+		// 	if err != nil {
+		// 		return nil, fmt.Errorf("error detatching element: %w", err)
+		// 	}
+		// }
 
 		digestAlgorithm := ref.DigestAlgo.Algorithm
 
 		// Digest the transformed XML and compare it to the 'DigestValue' from the 'SignedInfo'
-		digest, err := ctx.digestElement(referencedEl, digestAlgorithm, canonicalizer)
+		digest, err := ctx.digestElement(elContainingSig, digestAlgorithm, canonicalizer)
 		if err != nil {
-			return nil, fmt.Errorf("error digesting element: %w", err)
+			return fmt.Errorf("error digesting element: %w", err)
 		}
 
 		decodedDigestValue, err := base64.StdEncoding.DecodeString(ref.DigestValue)
 		if err != nil {
-			return nil, fmt.Errorf("error decoding digest value: %w", err)
+			return fmt.Errorf("error decoding digest value: %w", err)
 		}
 
 		if subtle.ConstantTimeCompare(digest, decodedDigestValue) != 1 {
-			return nil, fmt.Errorf("digest is not valid for '%s'", ref.URI)
+			return fmt.Errorf("digest is not valid for '%s'", ref.URI)
 		}
-
-		validated = append(validated, referencedEl)
 	}
 
 	if sig.SignatureValue == nil {
-		return nil, errors.New("missing signature value")
+		return errors.New("missing signature value")
 	}
 
 	// Decode the 'SignatureValue' so we can compare against it
 	decodedSignature, err := base64.StdEncoding.DecodeString(sig.SignatureValue.Data)
 	if err != nil {
-		return nil, fmt.Errorf("could not decode signature: %w", err)
+		return fmt.Errorf("could not decode signature: %w", err)
 	}
 
-	// Actually verify the 'SignedInfo' was signed by a trusted source
+	// Verify the 'SignedInfo' was signed by a trusted source
 	signatureMethod := sig.SignedInfo.SignatureMethod.Algorithm
-	err = ctx.verifySignedInfo(sig, signatureMethod, cert, pubKey, decodedSignature)
+	err = ctx.verifySignedInfo(sig, signatureMethod, cert, decodedSignature)
 	if err != nil {
-		return nil, fmt.Errorf("could not verify signature: %w", err)
+		return fmt.Errorf("could not verify signature: %w", err)
 	}
 
-	return validated, nil
+	return nil
 }
 
 // removeSignatureElement removes the first <Signature> child from el.
@@ -436,63 +433,22 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 
 	return sig, nil
 }
-
-// verifyCertificate determines the verification material from a signature's KeyInfo.
-// Returns (certificate bytes, raw public key, error).
-// At most one of cert or pubKey will be non-nil.
-//
-// Precedence:
-//
-//	1. X509Data -> extract certificate and validate against trust store
-//	2. KeyValue/RSAKeyValue -> extract raw RSA public key (integrity only, no trust binding)
-//	3. No KeyInfo -> fall back to trust store (backward compat)
-//	4. Other KeyInfo elements (KeyName, PGPData, etc.) -> reject
-func (ctx *ValidationContext) verifyCertificate(sig *spec.Signature) ([]byte, crypto.PublicKey, error) {
-	// Phase 1: Try to extract certificate from KeyInfo
+func (ctx *ValidationContext) processKeyInfo(sig *spec.Signature) (trustedCert []byte, err error) {
 	if sig.KeyInfo != nil {
 		if sig.KeyInfo.HasX509Data() {
 			cert, err := ctx.extractFirstX509Cert(sig.KeyInfo)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
-			result, pubKey, err := ctx.pinAndValidate(cert)
-			if err != nil {
-				// Certificate not in trust store — fall back to KeyValue if available.
-				// This enables signatures with both X509Data and KeyValue to validate
-				// via the inline key when no trust store is configured.
-				if sig.KeyInfo.KeyValue != nil && sig.KeyInfo.KeyValue.RSAPublicKey != nil {
-					pubKey, err := extractRSAKeyValue(sig.KeyInfo.KeyValue.RSAPublicKey)
-					if err != nil {
-						return nil, nil, fmt.Errorf("xmldsig: X509Data cert not in trust store and RSAKeyValue extraction failed: %w", err)
-					}
-					return nil, pubKey, nil
-				}
-				return nil, nil, err
-			}
-			return result, pubKey, nil
+			return ctx.pinAndValidate(cert)
 		}
 
-		// Phase 2: Try inline RSA public key from KeyValue/RSAKeyValue.
-		// This validates signature integrity but provides zero identity/trust binding.
-		// See: https://www.w3.org/TR/xmldsig-core1/#sec-RSAKeyValue
-		if sig.KeyInfo.KeyValue != nil && sig.KeyInfo.KeyValue.RSAPublicKey != nil {
-			pubKey, err := extractRSAKeyValue(sig.KeyInfo.KeyValue.RSAPublicKey)
-			if err != nil {
-				return nil, nil, fmt.Errorf("xmldsig: failed to extract RSA public key from KeyValue: %w", err)
-			}
-			return nil, pubKey, nil
-		}
-
-		// KeyInfo is present but contains no X509Data or RSAKeyValue.
-		// We cannot derive a certificate from KeyName, PGPData,
-		// SPKIData, or RetrievalMethod with the current crypto layer.
-		// Reject instead of silently trusting the fallback store.
 		typeNames := make([]string, 0, 6)
 		if sig.KeyInfo.KeyName != nil {
 			typeNames = append(typeNames, "KeyName")
 		}
-		if sig.KeyInfo.KeyValue != nil && sig.KeyInfo.KeyValue.RSAPublicKey == nil {
-			typeNames = append(typeNames, "KeyValue(no RSA)")
+		if sig.KeyInfo.KeyValue != nil {
+			typeNames = append(typeNames, "KeyValue")
 		}
 		if sig.KeyInfo.RetrievalMethod != nil {
 			typeNames = append(typeNames, "RetrievalMethod")
@@ -503,21 +459,14 @@ func (ctx *ValidationContext) verifyCertificate(sig *spec.Signature) ([]byte, cr
 		if sig.KeyInfo.SPKIData != nil {
 			typeNames = append(typeNames, "SPKIData")
 		}
-		return nil, nil, fmt.Errorf("xmldsig: KeyInfo contains %s but no X509Data or RSAKeyValue — "+
-			"cannot derive verification material", joinStrings(typeNames, ", "))
+		return nil, fmt.Errorf("xmldsig: KeyInfo contains %s but no X509Data — current implementatin can not derive trusted verification material", joinStrings(typeNames, ", "))
 	}
 
-	// Phase 3: No KeyInfo at all — fall back to trusted store.
-	// This maintains backward compatibility with signatures that omit KeyInfo.
-	if len(ctx.TrustedCertificates) == 1 {
-		return ctx.pinAndValidate(ctx.TrustedCertificates[0])
-	}
-	return nil, nil, errors.New("xmldsig: no KeyInfo and multiple/trusted certificates — " +
-		"cannot determine which certificate to use for verification")
+	return nil, fmt.Errorf("signature contains no KeyInfo with X509Data")
 }
 
 // pinAndValidate compares the extracted cert against the trusted store and validates it.
-func (ctx *ValidationContext) pinAndValidate(candidate []byte) ([]byte, crypto.PublicKey, error) {
+func (ctx *ValidationContext) pinAndValidate(candidate []byte) ([]byte, error) {
 	rootIdx := -1
 	for i, root := range ctx.TrustedCertificates {
 		if bytes.Equal(candidate, root) {
@@ -525,13 +474,13 @@ func (ctx *ValidationContext) pinAndValidate(candidate []byte) ([]byte, crypto.P
 		}
 	}
 	if rootIdx == -1 {
-		return nil, nil, errors.New("xmldsig: certificate not found in trusted store")
+		return nil, errors.New("xmldsig: certificate not found in trusted store")
 	}
 	trustedCert := ctx.TrustedCertificates[rootIdx]
 	if err := ctx.verifier.validateCertificate(trustedCert); err != nil {
-		return nil, nil, fmt.Errorf("certificate validation failed: %w", err)
+		return nil, fmt.Errorf("certificate validation failed: %w", err)
 	}
-	return trustedCert, nil, nil
+	return trustedCert, nil
 }
 
 // extractFirstX509Cert pulls the first certificate from a KeyInfo's X509Data.
@@ -546,45 +495,6 @@ func (ctx *ValidationContext) extractFirstX509Cert(ki *spec.KeyInfo) ([]byte, er
 		return nil, errors.New("xmldsig: failed to parse certificate")
 	}
 	return data, nil
-}
-
-// extractRSAKeyValue decodes an RSA public key from the KeyValue/RSAKeyValue
-// element in a signature. Per XML-DSIG spec, Modulus and Exponent are base64-encoded
-// DER INTEGER values (not a concatenated PKCS#1 RSAPublicKey sequence).
-//
-// Important: This provides signature integrity verification only. It does NOT bind
-// identity — anyone can embed any public key in KeyValue. Use X509Data for
-// authenticated key distribution.
-// See: https://www.w3.org/TR/xmldsig-core1/#sec-RSAKeyValue
-func extractRSAKeyValue(rsapub *spec.RSAPublicKey) (*rsa.PublicKey, error) {
-	modDER, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rsapub.Modulus))
-	if err != nil {
-		return nil, fmt.Errorf("xmldsig: failed to decode RSA modulus: %w", err)
-	}
-	expDER, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rsapub.Exponent))
-	if err != nil {
-		return nil, fmt.Errorf("xmldsig: failed to decode RSA exponent: %w", err)
-	}
-
-	// XML-DSIG Modulus/Exponent are DER-encoded ASN.1 INTEGERs.
-	// asn1.Unmarshal does not support big.Int directly, so decode into []byte first.
-	var modBytes, expBytes []byte
-	if _, err := asn1.Unmarshal(modDER, &modBytes); err != nil {
-		return nil, fmt.Errorf("xmldsig: invalid ASN.1 DER modulus: %w", err)
-	}
-	if _, err := asn1.Unmarshal(expDER, &expBytes); err != nil {
-		return nil, fmt.Errorf("xmldsig: invalid ASN.1 DER exponent: %w", err)
-	}
-
-	var n, e big.Int
-	n.SetBytes(modBytes)
-	e.SetBytes(expBytes)
-
-	pub := &rsa.PublicKey{N: &n, E: int(e.Int64())}
-	if pub.E < 0 {
-		return nil, errors.New("xmldsig: RSA exponent must be positive")
-	}
-	return pub, nil
 }
 
 // joinStrings joins strings with commas, quoting empty results.

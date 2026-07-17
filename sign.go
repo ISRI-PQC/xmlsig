@@ -20,10 +20,10 @@ type ObjectEntry struct {
 }
 
 type XMLSignatureBuilder struct {
-	IdAttribute   string
-	Prefix        string
-	canonicalizer canonicalizers.Canonicalizer
-	digestMethod  spec.XMLDigestAlgorithmID
+	IdAttribute                 string
+	Prefix                      string
+	canonicalizer               canonicalizers.Canonicalizer
+	digestMethod                spec.XMLDigestAlgorithmID
 
 	keyInfo *etree.Element
 
@@ -43,13 +43,12 @@ type XMLSignatureBuilder struct {
 // The default digest method is SHA256.
 func NewXMLSignatureBuilder() *XMLSignatureBuilder {
 	return &XMLSignatureBuilder{
-		IdAttribute:   spec.DefaultIdAttr,
-		Prefix:        spec.DefaultPrefix,
-		canonicalizer: canonicalizers.MakeC14N11Canonicalizer(),
-		digestMethod:  spec.SHA256DigestAlgorithmId,
+		IdAttribute:                 spec.DefaultIdAttr,
+		Prefix:                      spec.DefaultPrefix,
+		canonicalizer:               canonicalizers.MakeC14N11Canonicalizer(),
+		digestMethod:                spec.SHA256DigestAlgorithmId,
 	}
 }
-
 
 func (b *XMLSignatureBuilder) WithIdAttribute(idAttribute string) *XMLSignatureBuilder {
 	b.IdAttribute = idAttribute
@@ -182,8 +181,8 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 	}
 
 	// find parent elements to sign
-	parentElementsToSign := make([]*etree.Element, len(b.parentElementIDsToSign))
 	if b.parent != nil {
+		parentElementsToSign := make([]*etree.Element, len(b.parentElementIDsToSign))
 		for i, e := range b.parentElementIDsToSign {
 			xpath := fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, (e))
 			if parentElementsToSign[i] = b.parent.FindElement(xpath); e != "" && parentElementsToSign[i] == nil {
@@ -206,7 +205,6 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 
 		// Objects might have their parents set from different XML document.
 		// If that's the case, let's extract all namespace declarations above objects, that the objects themselves might use
-		// note: implementation might not be working, not sure
 		if e.Parent() != nil {
 			// find all namespace declarations above object
 			parentContext, err := etreeutils.NSBuildParentContext(e)
@@ -233,10 +231,10 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 				return usedPrefixes
 			}
 
-			usedPrefixes := findPrefixFunc(e)
+			usedPrefixesFromParent := findPrefixFunc(e)
 
 			// create xmlns declarations from above in case object uses them
-			for _, p := range usedPrefixes {
+			for _, p := range usedPrefixesFromParent {
 				o.CreateAttr("xmlns:"+p, parentContext.Prefixes[p])
 			}
 		}
@@ -349,21 +347,18 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 	for _, currentID := range b.parentElementIDsToSign {
 		var elementToReference *etree.Element
 
+		// /SignedInfo/Reference
+		referenceToAdd := b.createNamespacedElement(signedInfo, spec.ReferenceTag)
+
 		if currentID != "" {
+			referenceToAdd.CreateAttr(spec.URIAttr, "#"+currentID)
 			elementToReference = b.parent.FindElement(fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, currentID))
 			if elementToReference == nil {
 				return nil, fmt.Errorf("parent element not found: %s", currentID)
 			}
 		} else {
-			elementToReference = b.parent
-		}
-
-		referenceToAdd := b.createNamespacedElement(signedInfo, spec.ReferenceTag)
-
-		if currentID == "" {
 			referenceToAdd.CreateAttr(spec.URIAttr, "")
-		} else {
-			referenceToAdd.CreateAttr(spec.URIAttr, "#"+currentID)
+			elementToReference = b.parent
 		}
 
 		// /SignedInfo/Reference/Transforms
@@ -384,30 +379,31 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		// /SignedInfo/Reference/DigestValue
 		elementToDigest := elementToReference.Copy()
 
-		if alg := b.canonicalizer.Algorithm(); alg == spec.CanonicalXML11AlgorithmId || alg == spec.CanonicalXML11WithCommentsAlgorithmId {
-			// When using xml-c14n11 (ie, non-exclusive canonicalization) the canonical form
+		if !b.canonicalizer.IsExclusive() {
+			// When using non-exclusive canonicalization, the canonical form
 			// of the element must declare all namespaces that are in scope at it's final
 			// enveloped location in the document. In order to do that, we're going to construct
 			// a series of cascading NSContexts to capture namespace declarations:
 
-			// First get the context surrounding the element we are signing.
-			rootNSCtx, err := etreeutils.NSBuildParentContext(elementToReference)
-			if err != nil {
-				return nil, fmt.Errorf("error building context: %w", err)
-			}
+			// // First get the context surrounding the element we are signing.
+			// rootNSCtx, err := etreeutils.NSBuildParentContext(elementToReference)
+			// if err != nil {
+			// 	return nil, fmt.Errorf("error building context: %w", err)
+			// }
 
-			// Then capture any declarations on the element itself.
-			elementNSCtx, err := rootNSCtx.SubContext(elementToReference)
-			if err != nil {
-				return nil, fmt.Errorf("error building context: %w", err)
-			}
+			// // Then capture any declarations on the element itself.
+			// elementNSCtx, err := rootNSCtx.SubContext(elementToReference)
+			// if err != nil {
+			// 	return nil, fmt.Errorf("error building context: %w", err)
+			// }
 
-			// Finally detatch the element in order to capture all of the namespace
-			// declarations in the scope we've constructed.
-			elementToDigest, err = etreeutils.NSDetatch(elementNSCtx, elementToReference)
-			if err != nil {
-				return nil, fmt.Errorf("error detatching element: %w", err)
-			}
+			// // Finally detatch the element in order to capture all of the namespace
+			// // declarations in the scope we've constructed.
+			// elementToDigest, err = etreeutils.NSDetatch(elementNSCtx, elementToReference)
+			// if err != nil {
+			// 	return nil, fmt.Errorf("error detatching element: %w", err)
+			// }
+			canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(elementToReference, elementToReference)
 		}
 
 		digest, err := b.canonicalizeAndDigestElement(elementToDigest)
@@ -444,8 +440,8 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 			// /SignedInfo/Reference/DigestValue
 			elementToDigest := elementToReference.Copy()
 
-			if alg := b.canonicalizer.Algorithm(); alg == spec.CanonicalXML11AlgorithmId || alg == spec.CanonicalXML11WithCommentsAlgorithmId {
-				// When using xml-c14n11 (ie, non-exclusive canonicalization) the canonical form
+			if !b.canonicalizer.IsExclusive() {
+				// When using non-exclusive canonicalization, the canonical form
 				// of the element must declare all namespaces that are in scope at it's final
 				// enveloped location in the document. In order to do that, we're going to construct
 				// a series of cascading NSContexts to capture namespace declarations:
@@ -457,13 +453,13 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 				}
 
 				// Then capture any declarations on the element itself.
-				elementNSCtx, err := rootNSCtx.SubContext(elementToReference)
+				objectNSCtx, err := rootNSCtx.SubContext(elementToReference)
 				if err != nil {
 					return nil, fmt.Errorf("error building context: %w", err)
 				}
 
-				// add it xmlns:ds namespace (because at this point, object is not a child of a signature)
-				elementNSCtx.Prefixes[b.Prefix] = spec.XmlDSigNamespace
+				// add xmlns:ds namespace (because at this point, object is not a child of a signature so previous functions did not catch that)
+				objectNSCtx.Declare(b.Prefix, spec.XmlDSigNamespace)
 
 				// if parent is present, we need to also add namespaces from it, since Object will be child of Parent->Signature->Object
 				if b.parent != nil {
@@ -473,25 +469,22 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 					}
 
 					// Also capture b.parent's own namespace attributes, not just its ancestors'.
-					// Without this, a root element's own xmlns declarations (e.g. "xmlns:doc")
-					// would be missing from the namespace context used during signing, causing
-					// a digest mismatch with validation where the same xmlns is found via
-					// NSBuildParentContext walking the full signed document tree.
+					// Without this, a root element's own xmlns declarations would be missing from the namespace context.
 					parentNSCtx, err = parentNSCtx.SubContext(b.parent)
 					if err != nil {
 						return nil, fmt.Errorf("error building context: %w", err)
 					}
 
 					for key, value := range parentNSCtx.Prefixes {
-						if _, ok := elementNSCtx.Prefixes[key]; !ok {
-							elementNSCtx.Prefixes[key] = value
+						if _, ok := objectNSCtx.Prefixes[key]; !ok {
+							objectNSCtx.Prefixes[key] = value
 						}
 					}
 				}
 
 				// Finally detatch the element in order to capture all of the namespace
 				// declarations in the scope we've constructed.
-				elementToDigest, err = etreeutils.NSDetatch(elementNSCtx, elementToReference)
+				elementToDigest, err = etreeutils.NSDetatch(objectNSCtx, elementToReference)
 				if err != nil {
 					return nil, fmt.Errorf("error detatching element: %w", err)
 				}
