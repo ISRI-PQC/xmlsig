@@ -45,72 +45,9 @@ func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule)
 		}
 	}
 
-	i := 1
-	for idx, objEntry := range b.objects {
-		e := objEntry.Element
-		IDsToSign := objEntry.IDsToSign
-
-		if e == nil {
-			return nil, errors.New("xmldsig: all objects to sign must be non-nil")
-		}
-
-		// copy the element so we don't modify the externally supplied *etree.Element
-		o := e.Copy()
-
-		// Objects might have their parents set from different XML document.
-		// If that's the case, let's extract all namespace declarations above objects, that the objects themselves might use
-		if e.Parent() != nil {
-			// find all namespace declarations above object
-			parentContext, err := etreeutils.NSBuildParentContext(e)
-			if err != nil {
-				return nil, fmt.Errorf("xmldsig: failed to build parent context for object: %w", err)
-			}
-
-			// recursively traverse object and its child elements and check, whether they use any prefixes declared in parentContext
-			var findPrefixFunc func(el *etree.Element) []string
-
-			findPrefixFunc = func(el *etree.Element) (usedPrefixes []string) {
-				var usesNSFromParent, isDefaultNamespace bool
-				_, usesNSFromParent = parentContext.Prefixes[el.Space]
-				_, isDefaultNamespace = etreeutils.DefaultNSContext.Prefixes[el.Space]
-
-				if usesNSFromParent && !isDefaultNamespace {
-					usedPrefixes = append(usedPrefixes, el.Space)
-				}
-
-				for _, c := range el.ChildElements() {
-					usedPrefixes = append(usedPrefixes, findPrefixFunc(c)...)
-				}
-
-				return usedPrefixes
-			}
-
-			usedPrefixesFromParent := findPrefixFunc(e)
-
-			// create xmlns declarations from above in case object uses them
-			for _, p := range usedPrefixesFromParent {
-				o.CreateAttr("xmlns:"+p, parentContext.Prefixes[p])
-			}
-		}
-
-		// Put the object into <ds:Object> tag
-		obj := etree.NewElement(b.Prefix + ":" + spec.ObjectTag)
-		obj.AddChild(o)
-
-		// if IDsToSign contains empty string, we need to add new ID
-		if slices.Contains(IDsToSign, "") {
-			obj.CreateAttr(b.IdAttribute, "obj"+strconv.Itoa(i))
-			IDsToSign = append(IDsToSign, "obj"+strconv.Itoa(i))
-			i += 1
-
-			// also remove the original empty string
-			IDsToSign = slices.DeleteFunc(IDsToSign, func(s string) bool {
-				return s == ""
-			})
-		}
-
-		// replace the entry in place
-		b.objects[idx] = ObjectEntry{Element: obj, IDsToSign: IDsToSign}
+	err = b.prepareObjects()
+	if err != nil {
+		return nil, fmt.Errorf("xmldsig: error while preparing objects: %w", err)
 	}
 
 	// create signature
@@ -135,39 +72,19 @@ func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule)
 
 	// Capture and write all namespaces that are in scope for the signature
 	signedInfoToSign := signedInfo.Copy()
-
-	if alg := b.canonicalizer.Algorithm(); alg == spec.CanonicalXML11AlgorithmId || alg == spec.CanonicalXML11WithCommentsAlgorithmId {
-		// When using xml-c14n11 (ie, non-exclusive canonicalization) the canonical form
-		// of the SignedInfo must declare all namespaces that are in scope at it's final
-		// enveloped location in the document. In order to do that, we're going to construct
-		// a series of cascading NSContexts to capture namespace declarations:
-
-		// First get the context surrounding the element we are signing.
-		rootNSCtx, err := etreeutils.NSBuildParentContext(signedInfo)
-		if err != nil {
-			return nil, fmt.Errorf("xmldsig: failed to build root namespace context: %w", err)
-		}
-
-		// Then capture any declarations on the element itself.
-		signedInfoNSCtx, err := rootNSCtx.SubContext(signedInfo)
-		if err != nil {
-			return nil, fmt.Errorf("xmldsig: failed to build signed info namespace context: %w", err)
-		}
-
-		// Finally detatch the SignedInfo in order to capture all of the namespace
-		// declarations in the scope we've constructed.
-		signedInfoToSign, err = etreeutils.NSDetatch(signedInfoNSCtx, signedInfo)
+	if !b.canonicalizer.IsExclusive() {
+		signedInfoToSign, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(signedInfo, signedInfo)
 		if err != nil {
 			return nil, fmt.Errorf("xmldsig: failed to detatch signed info: %w", err)
 		}
 	}
 
-	detatchedSignedInfoBytes, err := b.canonicalizer.Canonicalize(signedInfoToSign)
+	canonicalSignedInfoToSign, err := b.canonicalizer.Canonicalize(signedInfoToSign)
 	if err != nil {
 		return nil, fmt.Errorf("xmldsig: failed to canonicalize signed info: %w", err)
 	}
 
-	rawSignature, err := cm.SignSignedInfo(detatchedSignedInfoBytes)
+	rawSignature, err := cm.SignSignedInfo(canonicalSignedInfoToSign)
 	if err != nil {
 		return nil, fmt.Errorf("xmldsig: failed to sign signature: %w", err)
 	}
@@ -238,7 +155,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		elementToDigest := elementToReference.Copy()
 
 		if !b.canonicalizer.IsExclusive() {
- 			// CollectAllNamespacesForNonExclusiveCanonicalizer returns a detached copy
+			// CollectAllNamespacesForNonExclusiveCanonicalizer returns a detached copy
 			// of the target element enriched with all in-scope namespace declarations.
 			var err error
 			elementToDigest, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(
@@ -257,6 +174,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 			SetText(base64.StdEncoding.EncodeToString(digest))
 	}
 
+	// handle Objects
 	for _, objEntry := range b.objects {
 		object := objEntry.Element
 		IDs := objEntry.IDsToSign
@@ -343,6 +261,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		}
 	}
 
+	// handle external references
 	for _, uri := range b.externalReferenceURIs {
 		ref, err := b.buildExternalReference(uri)
 		if err != nil {
@@ -433,4 +352,76 @@ func (b *XMLSignatureBuilder) buildExternalReference(uri string) (*etree.Element
 	// Reference/DigestValue
 	ref.CreateElement(spec.DigestValueTag).SetText(base64.StdEncoding.EncodeToString(digest))
 	return ref, nil
+}
+
+func (b *XMLSignatureBuilder) prepareObjects() error {
+	i := 1
+	for idx, objEntry := range b.objects {
+		e := objEntry.Element
+		IDsToSign := objEntry.IDsToSign
+
+		if e == nil {
+			return errors.New("xmldsig: all objects to sign must be non-nil")
+		}
+
+		// copy the element so we don't modify the externally supplied *etree.Element
+		o := e.Copy()
+
+		// Objects might have their parents set from different XML document.
+		// If that's the case, let's extract all namespace declarations above objects, that the objects themselves might use
+		if e.Parent() != nil {
+			// find all namespace declarations above object
+			parentContext, err := etreeutils.NSBuildParentContext(e)
+			if err != nil {
+				return fmt.Errorf("xmldsig: failed to build parent context for object: %w", err)
+			}
+
+			// recursively traverse object and its child elements and check, whether they use any prefixes declared in parentContext
+			var findPrefixFunc func(el *etree.Element) []string
+
+			findPrefixFunc = func(el *etree.Element) (usedPrefixes []string) {
+				var usesNSFromParent, isDefaultNamespace bool
+				_, usesNSFromParent = parentContext.Prefixes[el.Space]
+				_, isDefaultNamespace = etreeutils.DefaultNSContext.Prefixes[el.Space]
+
+				if usesNSFromParent && !isDefaultNamespace {
+					usedPrefixes = append(usedPrefixes, el.Space)
+				}
+
+				for _, c := range el.ChildElements() {
+					usedPrefixes = append(usedPrefixes, findPrefixFunc(c)...)
+				}
+
+				return usedPrefixes
+			}
+
+			usedPrefixesFromParent := findPrefixFunc(e)
+
+			// create xmlns declarations from above in case object uses them
+			for _, p := range usedPrefixesFromParent {
+				o.CreateAttr("xmlns:"+p, parentContext.Prefixes[p])
+			}
+		}
+
+		// Put the object into <ds:Object> tag
+		obj := etree.NewElement(b.Prefix + ":" + spec.ObjectTag)
+		obj.AddChild(o)
+
+		// if IDsToSign contains empty string, we need to add new ID
+		if slices.Contains(IDsToSign, "") {
+			obj.CreateAttr(b.IdAttribute, "obj"+strconv.Itoa(i))
+			IDsToSign = append(IDsToSign, "obj"+strconv.Itoa(i))
+			i += 1
+
+			// also remove the original empty string
+			IDsToSign = slices.DeleteFunc(IDsToSign, func(s string) bool {
+				return s == ""
+			})
+		}
+
+		// replace the entry in place
+		b.objects[idx] = ObjectEntry{Element: obj, IDsToSign: IDsToSign}
+	}
+
+	return nil
 }
