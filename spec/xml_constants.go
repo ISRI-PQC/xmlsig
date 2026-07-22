@@ -1,9 +1,5 @@
 package spec
 
-import (
-	"crypto"
-)
-
 const (
 	DefaultPrefix    = "ds"
 	XmlDSigNamespace = "http://www.w3.org/2000/09/xmldsig#"
@@ -107,11 +103,3 @@ const (
 	SHA384DigestAlgorithmId XMLDigestAlgorithmID = "http://www.w3.org/2001/04/xmldsig-more#sha384"
 	SHA512DigestAlgorithmId XMLDigestAlgorithmID = "http://www.w3.org/2001/04/xmlenc#sha512"
 )
-
-var XMLDigestAlgorithmIdentifierToCryptoHash = map[XMLDigestAlgorithmID]crypto.Hash{
-	SHA1DigestAlgorithmId:   crypto.SHA1,
-	SHA224DigestAlgorithmId: crypto.SHA224,
-	SHA256DigestAlgorithmId: crypto.SHA256,
-	SHA384DigestAlgorithmId: crypto.SHA384,
-	SHA512DigestAlgorithmId: crypto.SHA512,
-}

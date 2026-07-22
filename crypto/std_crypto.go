@@ -1,4 +1,4 @@
-package xmlsig
+package crypto
 
 import (
 	"crypto"
@@ -13,20 +13,35 @@ import (
 	"cyber.ee/agile/xmlsig/spec"
 )
 
-// === KEY INTERFACES TO IMPLEMENT ===
+// === Implementation of XMLDigestModule using Go's standard crypto library ===
+type standardDigestModule struct {}
 
-type XMLSignatureSignerModule interface {
-	getXMLSignatureAlgorithmID() (algoId spec.XMLSignatureAlgorithmID, err error)
-	signSignedInfo(signedInfo []byte) (sig []byte, err error)
+var _ XMLDigestModule = (*standardDigestModule)(nil)
+
+func NewStdXMLDigestModule() XMLDigestModule {
+    return &standardDigestModule{}
 }
 
-type XMLSignatureVerifierModule interface {
-	validateCertificate(cert []byte) error
-	verifySignedInfo(signedInfo, cert, sig []byte, algoId spec.XMLSignatureAlgorithmID) error
+func (s standardDigestModule) GetDigestFunc(digestAlgoId spec.XMLDigestAlgorithmID) func(input []byte) ([]byte, error) {
+    m := map[spec.XMLDigestAlgorithmID]crypto.Hash{
+    	spec.SHA1DigestAlgorithmId:   crypto.SHA1,
+    	spec.SHA224DigestAlgorithmId: crypto.SHA224,
+    	spec.SHA256DigestAlgorithmId: crypto.SHA256,
+    	spec.SHA384DigestAlgorithmId: crypto.SHA384,
+    	spec.SHA512DigestAlgorithmId: crypto.SHA512,
+    }
+
+    return func(input []byte) ([]byte, error){
+        h, ok := m[digestAlgoId]
+        if !ok {
+            return nil, errors.New("unsupported digest algo id")
+        }
+
+        hh := h.New()
+        hh.Write(input)
+        return hh.Sum(nil), nil
+    }
 }
-
-// ===
-
 
 // === Implementation of XMLSignatureSignerModule using Go's standard crypto library ===
 type standardCryptoSignerModule struct {
@@ -36,19 +51,28 @@ type standardCryptoSignerModule struct {
 
 var _ XMLSignatureSignerModule = (*standardCryptoSignerModule)(nil)
 
-func NewXMLSignatureSignerModule(signer crypto.Signer, hashAlgo crypto.Hash) (XMLSignatureSignerModule, error) {
+func NewStdXMLSignatureSignerModule(signer crypto.Signer, hashAlgo crypto.Hash) (XMLSignatureSignerModule, error) {
 	if signer == nil {
-		return nil, errors.New("xmldsig: signer cannot be nil")
+		return nil, errors.New("signer cannot be nil")
 	}
 	return &standardCryptoSignerModule{signer, hashAlgo}, nil
 }
 
-func (m standardCryptoSignerModule) getXMLSignatureAlgorithmID() (algoId spec.XMLSignatureAlgorithmID, err error) {
+func (m standardCryptoSignerModule) GetDigest(input []byte) []byte {
+    if m.hashAlgo != 0 {
+		h := m.hashAlgo.New()
+		h.Write(input)
+		return h.Sum(nil)
+	}
+	return input
+}
+
+func (m standardCryptoSignerModule) GetXMLSignatureAlgorithmID() (algoId spec.XMLSignatureAlgorithmID, err error) {
 	switch m.signer.(type) {
 	case *rsa.PrivateKey:
 		switch m.hashAlgo {
 		case crypto.SHA1:
-			return "", errors.New("xmldsig: SHA-1 is not allowed as signature hash algorithm")
+			return "", errors.New("SHA-1 is not allowed as signature hash algorithm")
 		case crypto.SHA256:
 			return spec.RSASHA256SignatureMethod, nil
 		case crypto.SHA384:
@@ -59,7 +83,7 @@ func (m standardCryptoSignerModule) getXMLSignatureAlgorithmID() (algoId spec.XM
 	case *ecdsa.PrivateKey:
 		switch m.hashAlgo {
 		case crypto.SHA1:
-			return "", errors.New("xmldsig: SHA-1 is not allowed as signature hash algorithm")
+			return "", errors.New("SHA-1 is not allowed as signature hash algorithm")
 		case crypto.SHA256:
 			return spec.ECDSASHA256SignatureMethod, nil
 		case crypto.SHA384:
@@ -69,14 +93,14 @@ func (m standardCryptoSignerModule) getXMLSignatureAlgorithmID() (algoId spec.XM
 		}
 	}
 
-	return "", errors.New("xmldsig: signature algorithm is currently not supported for XML signing, implement it in xmldsig/crypto.go")
+	return "", errors.New("signature algorithm is currently not supported for XML signing, implement it in xmldsig/crypto.go")
 }
 
-func (m standardCryptoSignerModule) signSignedInfo(signedInfo []byte) (sig []byte, err error) {
+func (m standardCryptoSignerModule) SignSignedInfo(signedInfo []byte) (sig []byte, err error) {
 	return crypto.SignMessage(m.signer, rand.Reader, signedInfo, m.hashAlgo)
 }
-// ===
 
+// ===
 
 // === Implementation of XMLSignatureVerifierModule using Go's standard crypto library ===
 // standardCryptoVerifierModuleWithNoRevocationCheck supports both certificate-based and raw public key
@@ -89,20 +113,20 @@ type standardCryptoVerifierModuleWithNoRevocationCheck struct {
 
 var _ XMLSignatureVerifierModule = (*standardCryptoVerifierModuleWithNoRevocationCheck)(nil)
 
-func NewXMLStandardCryptoVerifierModuleWithNoRevocationCheck() XMLSignatureVerifierModule {
+func NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck() XMLSignatureVerifierModule {
 	return &standardCryptoVerifierModuleWithNoRevocationCheck{}
 }
 
-func (m standardCryptoVerifierModuleWithNoRevocationCheck) validateCertificate(cert []byte) error {
+func (m standardCryptoVerifierModuleWithNoRevocationCheck) ValidateCertificate(cert []byte) error {
 	x509cert, err := x509.ParseCertificate(cert)
 	if err != nil {
-		return fmt.Errorf("xmldsig: error parsing certificate: %w", err)
+		return fmt.Errorf("error parsing certificate: %w", err)
 	}
 
 	now := time.Now()
 
 	if now.Before(x509cert.NotBefore) || now.After(x509cert.NotAfter) {
-		return errors.New("xmldsig: cert is not valid at this time")
+		return errors.New("cert is not valid at this time")
 	}
 
 	return nil
@@ -112,13 +136,13 @@ func (m standardCryptoVerifierModuleWithNoRevocationCheck) validateCertificate(c
 // When PubKey is set (raw RSA public key from inline KeyValue), it verifies
 // directly against the key. Otherwise it derives the public key from the
 // DER-encoded certificate.
-func (m standardCryptoVerifierModuleWithNoRevocationCheck) verifySignedInfo(
+func (m standardCryptoVerifierModuleWithNoRevocationCheck) VerifySignedInfo(
 	signedInfo, certOrPubKey, sig []byte, algoId spec.XMLSignatureAlgorithmID,
 ) error {
 	// Reject SHA-1 signature methods consistently with the signer path
 	switch algoId {
 	case spec.RSASHA1SignatureMethod, spec.ECDSASHA1SignatureMethod:
-		return errors.New("xmldsig: SHA-1 is not allowed as signature hash algorithm")
+		return errors.New("SHA-1 is not allowed as signature hash algorithm")
 	}
 
 	var hash crypto.Hash
@@ -136,7 +160,7 @@ func (m standardCryptoVerifierModuleWithNoRevocationCheck) verifySignedInfo(
 	case spec.ECDSASHA512SignatureMethod:
 		hash = crypto.SHA512
 	default:
-		return errors.New("xmldsig: unknown XMLSignatureAlgorithmID")
+		return errors.New("unknown XMLSignatureAlgorithmID")
 	}
 
 	// Raw RSA public key path (from inline KeyValue/RSAKeyValue).
@@ -163,19 +187,20 @@ func (m standardCryptoVerifierModuleWithNoRevocationCheck) verifySignedInfo(
 	case spec.ECDSASHA512SignatureMethod:
 		certAlgo = x509.ECDSAWithSHA512
 	default:
-		return errors.New("xmldsig: unknown XMLSignatureAlgorithmID")
+		return errors.New("unknown XMLSignatureAlgorithmID")
 	}
 
 	x509cert, err := x509.ParseCertificate(certOrPubKey)
 	if err != nil {
-		return fmt.Errorf("xmldsig: error parsing certificate: %w", err)
+		return fmt.Errorf("error parsing certificate: %w", err)
 	}
 
 	err = x509cert.CheckSignature(certAlgo, signedInfo, sig)
 	if err != nil {
-		return fmt.Errorf("xmldsig: error validating the signature: %w", err)
+		return fmt.Errorf("error validating the signature: %w", err)
 	}
 
 	return nil
 }
+
 // ===

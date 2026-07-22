@@ -4,187 +4,30 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
 	"slices"
 	"strconv"
+	"time"
 
 	"cyber.ee/agile/xmlsig/canonicalizers"
+	"cyber.ee/agile/xmlsig/crypto"
 	"cyber.ee/agile/xmlsig/etreeutils"
 	"cyber.ee/agile/xmlsig/spec"
 	"github.com/beevik/etree"
 )
 
-type ObjectEntry struct {
-	Element   *etree.Element
-	IDsToSign []string
-}
-
-type XMLSignatureBuilder struct {
-	IdAttribute                 string
-	Prefix                      string
-	canonicalizer               canonicalizers.Canonicalizer
-	digestMethod                spec.XMLDigestAlgorithmID
-
-	keyInfo *etree.Element
-
-	signatureId string
-
-	parent                 *etree.Element
-	parentElementIDsToSign []string
-
-	objects []ObjectEntry
-
-	externalReferences []*etree.Element
-	signatureProperties []*etree.Element
-}
-
-// NewXMLSignatureBuilder creates a new XMLSignatureBuilder
-// The default ID attribute is "ID" and the default prefix is "ds".
-// The default canonicalizer is C14N11.
-// The default digest method is SHA256.
-func NewXMLSignatureBuilder() *XMLSignatureBuilder {
-	return &XMLSignatureBuilder{
-		IdAttribute:                 spec.DefaultIdAttr,
-		Prefix:                      spec.DefaultPrefix,
-		canonicalizer:               canonicalizers.MakeC14N11Canonicalizer(),
-		digestMethod:                spec.SHA256DigestAlgorithmId,
-	}
-}
-
-func (b *XMLSignatureBuilder) WithIdAttribute(idAttribute string) *XMLSignatureBuilder {
-	b.IdAttribute = idAttribute
-	return b
-}
-
-func (b *XMLSignatureBuilder) WithPrefix(prefix string) *XMLSignatureBuilder {
-	b.Prefix = prefix
-	return b
-}
-
-func (b *XMLSignatureBuilder) WithSignatureId(signatureId string) *XMLSignatureBuilder {
-	b.signatureId = signatureId
-	return b
-
-}
-
-func (b *XMLSignatureBuilder) WithCanonicalizer(canonicalizer canonicalizers.Canonicalizer) *XMLSignatureBuilder {
-	b.canonicalizer = canonicalizer
-	return b
-}
-
-func (b *XMLSignatureBuilder) WithDigestMethod(digestMethod spec.XMLDigestAlgorithmID) *XMLSignatureBuilder {
-	b.digestMethod = digestMethod
-	return b
-}
-
-func (b *XMLSignatureBuilder) WithKeyInfo(keyInfo *etree.Element) *XMLSignatureBuilder {
-	b.keyInfo = keyInfo
-	return b
-}
-
-func (b *XMLSignatureBuilder) WithCerts(certsDer [][]byte) {
-	if b.keyInfo == nil {
-		b.keyInfo = &etree.Element{
-			Tag:   spec.KeyInfoTag,
-			Space: b.Prefix,
-		}
-	}
-
-	x509Data := b.createNamespacedElement(b.keyInfo, spec.X509DataTag)
-	for _, cert := range certsDer {
-		b.createNamespacedElement(x509Data, spec.X509CertificateTag).SetText(base64.StdEncoding.EncodeToString(cert))
-	}
-}
-
-// WithName adds a <KeyName> element to the KeyInfo for identifying the key.
-func (b *XMLSignatureBuilder) WithName(name string) *XMLSignatureBuilder {
-	if b.keyInfo == nil {
-		b.keyInfo = &etree.Element{
-			Tag:   spec.KeyInfoTag,
-			Space: b.Prefix,
-		}
-	}
-	b.createNamespacedElement(b.keyInfo, spec.KeyNameTag).SetText(name)
-	return b
-}
-
-// "" empty string in IDsToSign represents signing the whole parent as enveloped signature
-func (b *XMLSignatureBuilder) WithParent(parent *etree.Element, IDsToSign []string) *XMLSignatureBuilder {
-	b.parent = parent
-	b.parentElementIDsToSign = IDsToSign
-	return b
-}
-
-// - element will be copied into the signature within the generated <ds:Object> tag
-//
-// - IDsToSign specifies children of `element` which are supposed to be referenced (thus signed) in the signature
-//
-//   - "" empty string in the IDsToSign denotes that <ds:Object> should receive it's own ID and be signed as a whole
-func (b *XMLSignatureBuilder) WithObject(element *etree.Element, IDsToSign []string) *XMLSignatureBuilder {
-	b.objects = append(b.objects, ObjectEntry{Element: element, IDsToSign: IDsToSign})
-	return b
-}
-
-// Read docstring for WithObject first. This function is here for bulk loading the objects
-func (b *XMLSignatureBuilder) WithObjects(objects []ObjectEntry) *XMLSignatureBuilder {
-	b.objects = append(b.objects, objects...)
-	return b
-}
-
-// WithSignatureProperties adds pre-built signature property elements (typically
-// <ds:SignatureProperties>) directly as children of the <ds:Signature> element.
-// Callers construct the element with correct namespace, attributes, and nested
-// content (e.g. timestamps). Follows the same pattern as WithObject.
-func (b *XMLSignatureBuilder) WithSignatureProperties(
-	props ...*etree.Element,
-) *XMLSignatureBuilder {
-	b.signatureProperties = append(b.signatureProperties, props...)
-	return b
-}
-
-func (b *XMLSignatureBuilder) WithExternalReferences(uris []string) *XMLSignatureBuilder {
-	b.externalReferences = make([]*etree.Element, len(uris))
-
-	for i, uri := range uris {
-		b.externalReferences[i] = b.buildExternalReference(uri)
-	}
-	return b
-}
-
-func (b *XMLSignatureBuilder) buildExternalReference(uri string) *etree.Element {
-	// TODO: handle files and URL (maybe Go has some univeral URI parser that can get multiple types of URIs based on protocol?)
-	// fill these values:
-	var digestMethod spec.XMLDigestAlgorithmID
-	var digestValue []byte
-
-	// Reference
-	ref := etree.NewElement(spec.ReferenceTag)
-	// add URI attribute
-	ref.CreateAttr(spec.URIAttr, uri)
-
-	// do we need transforms when having external reference?
-	// // Reference/Transforms
-	// transforms := ref.CreateElement(spec.TransformsTag)
-
-	// // Reference/Transforms/Transform1
-	// t1 := transforms.CreateElement(spec.TransformTag)
-
-	// Reference/DigestMethod
-	ref.CreateElement(spec.DigestMethodTag).CreateAttr(spec.AlgorithmAttr, digestMethod.String())
-
-	// Reference/DigestValue
-	ref.CreateElement(spec.DigestValueTag).SetText(base64.StdEncoding.EncodeToString(digestValue))
-	return ref
-}
-
 // Returns the signature element. If parent was set, it will have the signature appended to it in memory.
-func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etree.Element, error) {
-	xmlSignatureAlgorithmID, err := sm.getXMLSignatureAlgorithmID()
+func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule) (*etree.Element, error) {
+	xmlSignatureAlgorithmID, err := cm.GetXMLSignatureAlgorithmID()
 	if err != nil {
 		return nil, err
 	}
 
-	if len(b.parentElementIDsToSign) == 0 && len(b.objects) == 0 && len(b.externalReferences) == 0 {
+	if len(b.parentElementIDsToSign) == 0 && len(b.objects) == 0 && len(b.externalReferenceURIs) == 0 {
 		return nil, errors.New("xmldsig: no elements to sign")
 	}
 
@@ -192,13 +35,12 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 		return nil, errors.New("xmldsig: parent element missing")
 	}
 
-	// find parent elements to sign
+	// make sure parentElementsToSign are not mising
 	if b.parent != nil {
-		parentElementsToSign := make([]*etree.Element, len(b.parentElementIDsToSign))
-		for i, e := range b.parentElementIDsToSign {
-			xpath := fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, (e))
-			if parentElementsToSign[i] = b.parent.FindElement(xpath); e != "" && parentElementsToSign[i] == nil {
-				return nil, fmt.Errorf("xmldsig: parent's element with key %s and value %s not found", b.IdAttribute, e)
+		for _, id := range b.parentElementIDsToSign {
+			xpath := fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, (id))
+			if e := b.parent.FindElement(xpath); id != "" && e == nil {
+				return nil, fmt.Errorf("xmldsig: parent's element with ID %s not found", b.IdAttribute)
 			}
 		}
 	}
@@ -325,7 +167,7 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 		return nil, fmt.Errorf("xmldsig: failed to canonicalize signed info: %w", err)
 	}
 
-	rawSignature, err := sm.signSignedInfo(detatchedSignedInfoBytes)
+	rawSignature, err := cm.SignSignedInfo(detatchedSignedInfoBytes)
 	if err != nil {
 		return nil, fmt.Errorf("xmldsig: failed to sign signature: %w", err)
 	}
@@ -395,17 +237,17 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		// /SignedInfo/Reference/DigestValue
 		elementToDigest := elementToReference.Copy()
 
-	if !b.canonicalizer.IsExclusive() {
-		// CollectAllNamespacesForNonExclusiveCanonicalizer returns a detached copy
-		// of the target element enriched with all in-scope namespace declarations.
-		var err error
-		elementToDigest, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(
-			elementToReference, elementToDigest,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("error collecting namespaces: %w", err)
+		if !b.canonicalizer.IsExclusive() {
+ 			// CollectAllNamespacesForNonExclusiveCanonicalizer returns a detached copy
+			// of the target element enriched with all in-scope namespace declarations.
+			var err error
+			elementToDigest, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(
+				elementToReference, elementToDigest,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("error collecting namespaces: %w", err)
+			}
 		}
-	}
 
 		digest, err := b.canonicalizeAndDigestElement(elementToDigest)
 		if err != nil {
@@ -501,7 +343,12 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		}
 	}
 
-	for _, ref := range b.externalReferences {
+	for _, uri := range b.externalReferenceURIs {
+		ref, err := b.buildExternalReference(uri)
+		if err != nil {
+			return nil, fmt.Errorf("error build external reference %s: %w", uri, err)
+		}
+
 		// set `ds:` prefixes
 		if digestMethod := ref.FindElement(spec.DigestMethodTag); digestMethod != nil {
 			digestMethod.Space = b.Prefix
@@ -530,23 +377,60 @@ func (b *XMLSignatureBuilder) canonicalizeAndDigestElement(el *etree.Element) ([
 	if err != nil {
 		return nil, fmt.Errorf("error canonicalizing element: %w", err)
 	}
-
-	digestAlgorithm, ok := spec.XMLDigestAlgorithmIdentifierToCryptoHash[b.digestMethod]
-	if !ok {
-		return nil, fmt.Errorf("xmldsig: unknown digest algorithm: %s", b.digestMethod.String())
-	}
-
-	hash := digestAlgorithm.New()
-	_, err = hash.Write(data)
-	if err != nil {
-		return nil, fmt.Errorf("error hashing element: %w", err)
-	}
-
-	return hash.Sum(nil), nil
+	return b.dm.GetDigestFunc(b.digestMethod)(data)
 }
 
 func (b *XMLSignatureBuilder) createNamespacedElement(el *etree.Element, tag string) *etree.Element {
 	child := el.CreateElement(tag)
 	child.Space = b.Prefix
 	return child
+}
+
+func (b *XMLSignatureBuilder) buildExternalReference(uri string) (*etree.Element, error) {
+	var data []byte
+
+	u, err := url.ParseRequestURI(uri)
+	if err != nil {
+		// Plaintext path – read directly
+		data, err = os.ReadFile(uri)
+		if err != nil {
+			return nil, fmt.Errorf("reading external reference: %w", err)
+		}
+	} else {
+		switch u.Scheme {
+		case "file":
+			p := u.Path
+			if runtime.GOOS == "windows" && len(p) >= 3 && p[1] == ':' {
+				p = p[2:]
+			}
+			data, err = os.ReadFile(p)
+		case "http", "https":
+			client := &http.Client{Timeout: 10 * time.Second}
+			resp, err := client.Get(u.String())
+			if err != nil {
+				return nil, fmt.Errorf("HTTP GET: %w", err)
+			}
+			defer resp.Body.Close()
+			data, err = io.ReadAll(resp.Body)
+		default:
+			return nil, fmt.Errorf("unsupported URI scheme %q", u.Scheme)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("obtaining external reference data: %w", err)
+		}
+	}
+
+	digest, err := b.dm.GetDigestFunc(b.digestMethod)(data)
+
+	// Reference
+	ref := etree.NewElement(spec.ReferenceTag)
+	// add URI attribute
+	ref.CreateAttr(spec.URIAttr, uri)
+
+	// Reference/DigestMethod
+	ref.CreateElement(spec.DigestMethodTag).CreateAttr(spec.AlgorithmAttr, b.digestMethod.String())
+
+	// Reference/DigestValue
+	ref.CreateElement(spec.DigestValueTag).SetText(base64.StdEncoding.EncodeToString(digest))
+	return ref, nil
 }

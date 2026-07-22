@@ -9,6 +9,7 @@ import (
 	"regexp"
 
 	"cyber.ee/agile/xmlsig/canonicalizers"
+	c "cyber.ee/agile/xmlsig/crypto"
 	"cyber.ee/agile/xmlsig/etreeutils"
 	"cyber.ee/agile/xmlsig/spec"
 	"github.com/beevik/etree"
@@ -26,10 +27,11 @@ var (
 type ValidationContext struct {
 	TrustedCertificates [][]byte
 	IdAttribute         string
-	verifier            XMLSignatureVerifierModule
+	verifier            c.XMLSignatureVerifierModule
+	digester            c.XMLDigestModule
 }
 
-func NewDefaultValidationContext(trustedCerts [][]byte) *ValidationContext {
+func NewDefaultValidationContext(trustedCerts [][]byte, vm c.XMLSignatureVerifierModule, dm c.XMLDigestModule) *ValidationContext {
 	// Deep copy to avoid sharing backing arrays with the caller
 	certs := make([][]byte, len(trustedCerts))
 	for i, cert := range trustedCerts {
@@ -39,7 +41,8 @@ func NewDefaultValidationContext(trustedCerts [][]byte) *ValidationContext {
 	return &ValidationContext{
 		TrustedCertificates: certs,
 		IdAttribute:         spec.DefaultIdAttr,
-		verifier:            NewXMLStandardCryptoVerifierModuleWithNoRevocationCheck(),
+		verifier:            vm,
+		digester:            dm,
 	}
 }
 
@@ -47,6 +50,14 @@ func NewDefaultValidationContext(trustedCerts [][]byte) *ValidationContext {
 // matching a currently-valid certificate in the context's CertificateStore.
 // Returns validated
 func (ctx *ValidationContext) Validate(el *etree.Element) error {
+	if ctx.verifier == nil {
+		return errors.New("signature verifier is nil")
+	}
+
+	if ctx.digester == nil {
+		return errors.New("digest module is nil")
+	}
+
 	// Make a copy of the element to avoid mutating the one we were passed.
 	el = el.Copy()
 
@@ -127,18 +138,7 @@ func (ctx *ValidationContext) digestElement(el *etree.Element, digestAlgorithmId
 		return nil, fmt.Errorf("error canonicalizing element: %w", err)
 	}
 
-	digestAlgorithm, ok := spec.XMLDigestAlgorithmIdentifierToCryptoHash[spec.XMLDigestAlgorithmID(digestAlgorithmId)]
-	if !ok {
-		return nil, fmt.Errorf("xmldsig: unknown digest algorithm: %s", digestAlgorithmId)
-	}
-
-	hash := digestAlgorithm.New()
-	_, err = hash.Write(data)
-	if err != nil {
-		return nil, fmt.Errorf("error hashing element: %w", err)
-	}
-
-	return hash.Sum(nil), nil
+	return ctx.digester.GetDigestFunc(spec.XMLDigestAlgorithmID(digestAlgorithmId))(data)
 }
 
 func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMethodId string, cert []byte, decodedSignature []byte) error {
@@ -173,7 +173,7 @@ func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMet
 		}
 	}
 
-	err := ctx.verifier.verifySignedInfo(canonicalSignedInfo, cert, decodedSignature, spec.XMLSignatureAlgorithmID(signatureMethodId))
+	err := ctx.verifier.VerifySignedInfo(canonicalSignedInfo, cert, decodedSignature, spec.XMLSignatureAlgorithmID(signatureMethodId))
 	if err != nil {
 		return err
 	}
@@ -219,7 +219,7 @@ references_loop:
 		}
 
 		if !canonicalizer.IsExclusive() {
-            elContainingSig, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(elContainingSig, elContainingSig)
+			elContainingSig, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(elContainingSig, elContainingSig)
 		}
 
 		// if alg := canonicalizer.Algorithm(); alg == spec.CanonicalXML11AlgorithmId || alg == spec.CanonicalXML11WithCommentsAlgorithmId {
@@ -470,7 +470,7 @@ func (ctx *ValidationContext) processKeyInfo(sig *spec.Signature) (trustedCert [
 		return ctx.TrustedCertificates[0], nil
 	default:
 		return nil, fmt.Errorf("no KeyInfo and multiple (%d) trusted certificates — unable to select verification material", n)
-}
+	}
 }
 
 // pinAndValidate compares the extracted cert against the trusted store and validates it.
@@ -485,7 +485,7 @@ func (ctx *ValidationContext) pinAndValidate(candidate []byte) ([]byte, error) {
 		return nil, errors.New("xmldsig: certificate not found in trusted store")
 	}
 	trustedCert := ctx.TrustedCertificates[rootIdx]
-	if err := ctx.verifier.validateCertificate(trustedCert); err != nil {
+	if err := ctx.verifier.ValidateCertificate(trustedCert); err != nil {
 		return nil, fmt.Errorf("certificate validation failed: %w", err)
 	}
 	return trustedCert, nil
