@@ -39,7 +39,7 @@ func NewDefaultValidationContext(trustedCerts [][]byte) *ValidationContext {
 	return &ValidationContext{
 		TrustedCertificates: certs,
 		IdAttribute:         spec.DefaultIdAttr,
-		verifier:            NewXMLStandardCryptoVerifierModule(),
+		verifier:            NewXMLStandardCryptoVerifierModuleWithNoRevocationCheck(),
 	}
 }
 

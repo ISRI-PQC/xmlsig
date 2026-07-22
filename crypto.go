@@ -79,21 +79,21 @@ func (m standardCryptoSignerModule) signSignedInfo(signedInfo []byte) (sig []byt
 
 
 // === Implementation of XMLSignatureVerifierModule using Go's standard crypto library ===
-// standardCryptoVerifierModule supports both certificate-based and raw public key
+// standardCryptoVerifierModuleWithNoRevocationCheck supports both certificate-based and raw public key
 // verification. The PubKey field is set when verifying inline KeyValue/RSAKeyValue.
-type standardCryptoVerifierModule struct {
+type standardCryptoVerifierModuleWithNoRevocationCheck struct {
 	// PubKey is an optionally supplied RSA public key for inline-key verification.
 	// When set, verifySignedInfo uses it directly instead of deriving from a cert.
 	PubKey crypto.PublicKey
 }
 
-var _ XMLSignatureVerifierModule = (*standardCryptoVerifierModule)(nil)
+var _ XMLSignatureVerifierModule = (*standardCryptoVerifierModuleWithNoRevocationCheck)(nil)
 
-func NewXMLStandardCryptoVerifierModule() XMLSignatureVerifierModule {
-	return &standardCryptoVerifierModule{}
+func NewXMLStandardCryptoVerifierModuleWithNoRevocationCheck() XMLSignatureVerifierModule {
+	return &standardCryptoVerifierModuleWithNoRevocationCheck{}
 }
 
-func (m standardCryptoVerifierModule) validateCertificate(cert []byte) error {
+func (m standardCryptoVerifierModuleWithNoRevocationCheck) validateCertificate(cert []byte) error {
 	x509cert, err := x509.ParseCertificate(cert)
 	if err != nil {
 		return fmt.Errorf("xmldsig: error parsing certificate: %w", err)
@@ -112,7 +112,7 @@ func (m standardCryptoVerifierModule) validateCertificate(cert []byte) error {
 // When PubKey is set (raw RSA public key from inline KeyValue), it verifies
 // directly against the key. Otherwise it derives the public key from the
 // DER-encoded certificate.
-func (m standardCryptoVerifierModule) verifySignedInfo(
+func (m standardCryptoVerifierModuleWithNoRevocationCheck) verifySignedInfo(
 	signedInfo, certOrPubKey, sig []byte, algoId spec.XMLSignatureAlgorithmID,
 ) error {
 	// Reject SHA-1 signature methods consistently with the signer path
