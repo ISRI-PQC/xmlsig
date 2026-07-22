@@ -867,3 +867,112 @@ func TestKeyInfo_KeyNamePlusX509Data(t *testing.T) {
 		t.Fatalf("validation failed: %v", err)
 	}
 }
+
+// =============================================================================
+// Tests for MAJOR-S-007: Signature Properties / Object ID support
+// =============================================================================
+
+func TestSign_SignatureProperties(t *testing.T) {
+	doc := etree.NewDocument()
+	doc.ReadFromString(`<Root xmlns="urn:test"><Data>Hello</Data></Root>`)
+
+	builder, signerModule, certDER := createSignatureBuilder(t)
+
+	// Build a SignatureProperties element manually, mimicking a qualifying signature.
+	spDoc := etree.NewDocument()
+	spDoc.ReadFromString(`<ds:SignatureProperties xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Id="sp-1">
+		<ds:SignatureProperty Target="#sig-1" xmlns:ts="http://example.com/ts">
+			<ts:Timestamp>2024-01-01T12:00:00Z</ts:Timestamp>
+		</ds:SignatureProperty>
+	</ds:SignatureProperties>`)
+	spDoc.Unindent()
+
+	_, err := builder.
+		WithSignatureId("sig-1").
+		WithSignatureProperties(spDoc.Root()).
+		WithParent(doc.Root(), []string{""}).
+		BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("Failed to sign with properties: %v", err)
+	}
+
+	// Verify properties are present.
+	sigEl := doc.Root().ChildElements()[len(doc.Root().ChildElements())-1]
+	spFound := sigEl.FindElement("./ds:SignatureProperties")
+	if spFound == nil {
+		t.Fatal("expected SignatureProperties element in signature")
+	}
+	if spFound.SelectAttr("Id") == nil || spFound.SelectAttrValue("Id", "") != "sp-1" {
+		t.Fatal("expected SignatureProperties Id='sp-1'")
+	}
+	prop := spFound.FindElement("./ds:SignatureProperty")
+	if prop == nil {
+		t.Fatal("expected SignatureProperty child")
+	}
+	if prop.SelectAttrValue("Target", "") != "#sig-1" {
+		t.Fatalf("expected SignatureProperty Target='#sig-1', got %q", prop.SelectAttrValue("Target", ""))
+	}
+
+	// Round-trip validation must succeed.
+	xmlOut, err := doc.WriteToString()
+	if err != nil {
+		t.Fatalf("Failed to serialize: %v", err)
+	}
+	valDoc := etree.NewDocument()
+	if err := valDoc.ReadFromString(xmlOut); err != nil {
+		t.Fatalf("Failed to re-parse: %v", err)
+	}
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER})
+	if err := vc.Validate(valDoc.Root()); err != nil {
+		t.Fatalf("validation failed: %v", err)
+	}
+}
+
+func TestSign_MultipleSignatureProperties(t *testing.T) {
+	doc := etree.NewDocument()
+	doc.ReadFromString(`<Root xmlns="urn:test"><Data>Mult</Data></Root>`)
+
+	builder, signerModule, certDER := createSignatureBuilder(t)
+
+	// Two independent SignatureProperties elements.
+	sp1Doc := etree.NewDocument()
+	sp1Doc.ReadFromString(`<ds:SignatureProperties xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Id="sp-ts">
+		<ds:SignatureProperty Target="#sig-1"><ts:T>2024-01-01</ts:T></ds:SignatureProperty>
+	</ds:SignatureProperties>`)
+	sp1Doc.Unindent()
+
+	sp2Doc := etree.NewDocument()
+	sp2Doc.ReadFromString(`<ds:SignatureProperties xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Id="sp-counter">
+		<ds:SignatureProperty Target="#sig-1"><cs:COUNTER</ds:SignatureProperty>
+	</ds:SignatureProperties>`)
+	sp2Doc.Unindent()
+
+	_, err := builder.
+		WithSignatureId("sig-1").
+		WithSignatureProperties(sp1Doc.Root(), sp2Doc.Root()).
+		WithParent(doc.Root(), []string{""}).
+		BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("Failed to sign with multiple properties: %v", err)
+	}
+
+	sigEl := doc.Root().ChildElements()[len(doc.Root().ChildElements())-1]
+	n := 0
+	for _, ch := range sigEl.Child {
+		if el, ok := ch.(*etree.Element); ok && el.Tag == "SignatureProperties" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("expected 2 SignatureProperties elements, got %d", n)
+	}
+
+	// Validate.
+	xmlOut, _ := doc.WriteToString()
+	valDoc := etree.NewDocument()
+	valDoc.ReadFromString(xmlOut)
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER})
+	if err := vc.Validate(valDoc.Root()); err != nil {
+		t.Fatalf("validation failed: %v", err)
+	}
+}

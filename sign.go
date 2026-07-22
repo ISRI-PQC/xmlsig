@@ -35,6 +35,7 @@ type XMLSignatureBuilder struct {
 	objects []ObjectEntry
 
 	externalReferences []*etree.Element
+	signatureProperties []*etree.Element
 }
 
 // NewXMLSignatureBuilder creates a new XMLSignatureBuilder
@@ -127,6 +128,17 @@ func (b *XMLSignatureBuilder) WithObject(element *etree.Element, IDsToSign []str
 // Read docstring for WithObject first. This function is here for bulk loading the objects
 func (b *XMLSignatureBuilder) WithObjects(objects []ObjectEntry) *XMLSignatureBuilder {
 	b.objects = append(b.objects, objects...)
+	return b
+}
+
+// WithSignatureProperties adds pre-built signature property elements (typically
+// <ds:SignatureProperties>) directly as children of the <ds:Signature> element.
+// Callers construct the element with correct namespace, attributes, and nested
+// content (e.g. timestamps). Follows the same pattern as WithObject.
+func (b *XMLSignatureBuilder) WithSignatureProperties(
+	props ...*etree.Element,
+) *XMLSignatureBuilder {
+	b.signatureProperties = append(b.signatureProperties, props...)
 	return b
 }
 
@@ -326,6 +338,10 @@ func (b *XMLSignatureBuilder) BuildSignature(sm XMLSignatureSignerModule) (*etre
 
 	for _, objEntry := range b.objects {
 		sig.AddChild(objEntry.Element)
+	}
+
+	for _, sp := range b.signatureProperties {
+		sig.AddChild(sp)
 	}
 
 	return sig, nil
