@@ -57,6 +57,39 @@ func createSignatureBuilder(t *testing.T) (*xmlsig.XMLSignatureBuilder, c.XMLSig
 	return b, module, certBytes
 }
 
+// assertDetachedStruct checks that a signature element has the basic
+// XML-DSIG structure expected from a detached (external-reference) signature.
+// Note: round-trip validation is intentionally omitted here because
+// NewDefaultValidationContext cannot resolve external in-memory references.
+func assertDetachedStruct(t *testing.T, sig *etree.Element) {
+	t.Helper()
+	if sig.Tag != "Signature" {
+		t.Fatalf("expected Signature tag, got %q", sig.Tag)
+	}
+	if si := sig.FindElement("./SignedInfo"); si == nil {
+		t.Fatal("missing SignedInfo")
+	}
+	refs := sig.FindElements("./SignedInfo/Reference")
+	if len(refs) != 1 {
+		t.Fatalf("expected 1 Reference, got %d", len(refs))
+	}
+	ref := refs[0]
+	if ref.FindElement("./Transforms") == nil {
+		t.Fatal("missing Transforms on Reference")
+	}
+	dm := ref.FindElement("./DigestMethod")
+	if dm == nil {
+		t.Fatal("missing DigestMethod")
+	}
+	dv := ref.FindElement("./DigestValue")
+	if dv == nil || strings.TrimSpace(dv.Text()) == "" {
+		t.Fatal("missing or empty DigestValue")
+	}
+	if uri := ref.SelectAttr("URI"); uri == nil || uri.Value == "" {
+		t.Log("Warning: Reference has no URI attribute")
+	}
+}
+
 // libResult records whether a given external library validated successfully,
 // and why it was skipped when it didn't.
 type libResult struct {
@@ -411,6 +444,42 @@ func TestSign_DetachedSignature(t *testing.T) {
 		})
 	}
 }
+
+func TestSignDetached_InMemoryPayload(t *testing.T) {
+	b, signerModule, _ := createSignatureBuilder(t)
+
+	payload := []byte(`<Invoice id="inv-001"><Amount>42.00</Amount></Invoice>`)
+
+	b.WithExternalRef(xmlsig.ExternalRef{
+		URI:  "invoice.xml",
+		Data: payload,
+	})
+
+	sig, err := b.BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("BuildSignature failed: %v", err)
+	}
+
+	assertDetachedStruct(t, sig)
+}
+
+func TestSignDetached_SignDetachedWrapper(t *testing.T) {
+	_, signerModule, _ := createSignatureBuilder(t)
+
+	payload := []byte(`<Order id="ord-001"><Item>A</Item></Order>`)
+
+	sig, err := xmlsig.SignDetached(payload, "order.xml", signerModule)
+	if err != nil {
+		t.Fatalf("SignDetached failed: %v", err)
+	}
+	if sig == nil {
+		t.Fatal("returned nil signature")
+	}
+
+	assertDetachedStruct(t, sig)
+}
+
+
 
 func TestSign_MixedSignature(t *testing.T) {
 	// Test combining multiple signature types

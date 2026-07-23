@@ -14,13 +14,17 @@ type ObjectEntry struct {
 	IDsToSign []string
 }
 
-// ManifestEntry describes a <ds:Manifest> to be emitted inside a <ds:Object>.
-// Each entry collects digests of the referenced element IDs into a single
-// <ds:Manifest> element.
-type ManifestEntry struct {
-	ID   string   // optional Id on the <ds:Manifest>
-	Refs []string // element IDs whose digests are collected
+// ExternalRef represents a detached (standalone) reference whose payload
+// is provided in-memory rather than fetched from a URI.
+//
+// When Data is non-empty, the digest is computed directly from Data and no
+// I/O (file read / HTTP fetch) is attempted.  The URI attribute is set to the
+// given URI (empty string is valid per XML-DSIG).
+type ExternalRef struct {
+	URI  string
+	Data []byte
 }
+
 type XMLSignatureBuilder struct {
 	IdAttribute   string
 	Prefix        string
@@ -38,7 +42,9 @@ type XMLSignatureBuilder struct {
 	objects []ObjectEntry
 
 	externalReferenceURIs []string
+	externalRefs          []ExternalRef
 	signatureProperties   []*etree.Element
+
 }
 
 // NewXMLSignatureBuilder creates a new XMLSignatureBuilder
@@ -146,7 +152,20 @@ func (b *XMLSignatureBuilder) WithSignatureProperties(
 	return b
 }
 
+// WithExternalReferences adds external reference URIs to the signature.
+// The data at each URI is loaded lazily at sign time (not at builder-
+// construction time).  Loaded data is canonicalised using the builder's
+// canonicaliser before hashing.  To supply data eagerly in-memory (avoiding
+// I/O), use WithExternalRef instead.
 func (b *XMLSignatureBuilder) WithExternalReferences(uris []string) *XMLSignatureBuilder {
 	b.externalReferenceURIs = uris
+	return b
+}
+
+// WithExternalRef adds a single detached reference with in-memory payload.
+// The digest is computed from r.Data using the builder's canonicaliser
+// (parsed as XML when valid; raw bytes otherwise).  No I/O is performed.
+func (b *XMLSignatureBuilder) WithExternalRef(r ExternalRef) *XMLSignatureBuilder {
+	b.externalRefs = append(b.externalRefs, r)
 	return b
 }

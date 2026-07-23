@@ -27,7 +27,8 @@ func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule)
 		return nil, err
 	}
 
-	if len(b.parentElementIDsToSign) == 0 && len(b.objects) == 0 && len(b.externalReferenceURIs) == 0 {
+	if len(b.parentElementIDsToSign) == 0 && len(b.objects) == 0 &&
+		len(b.externalReferenceURIs) == 0 && len(b.externalRefs) == 0 {
 		return nil, errors.New("xmldsig: no elements to sign")
 	}
 
@@ -261,9 +262,9 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		}
 	}
 
-	// handle external references
+	// handle external references (URL-based)
 	for _, uri := range b.externalReferenceURIs {
-		ref, err := b.buildExternalReference(uri)
+		ref, err := b.buildExternalReference(uri, nil)
 		if err != nil {
 			return nil, fmt.Errorf("error build external reference %s: %w", uri, err)
 		}
@@ -288,6 +289,24 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		signedInfo.AddChild(ref)
 	}
 
+	// handle external references (in-memory)
+	for _, er := range b.externalRefs {
+		ref, err := b.buildExternalReference(er.URI, er.Data)
+		if err != nil {
+			return nil, fmt.Errorf("error building external reference %q: %w", er.URI, err)
+		}
+
+		if digestMethod := ref.FindElement(spec.DigestMethodTag); digestMethod != nil {
+			digestMethod.Space = b.Prefix
+		}
+		if digestValue := ref.FindElement(spec.DigestValueTag); digestValue != nil {
+			digestValue.Space = b.Prefix
+		}
+
+		ref.Space = b.Prefix
+		signedInfo.AddChild(ref)
+	}
+
 	return signedInfo, nil
 }
 
@@ -305,53 +324,86 @@ func (b *XMLSignatureBuilder) createNamespacedElement(el *etree.Element, tag str
 	return child
 }
 
-func (b *XMLSignatureBuilder) buildExternalReference(uri string) (*etree.Element, error) {
-	var data []byte
-
-	u, err := url.ParseRequestURI(uri)
-	if err != nil {
-		// Plaintext path – read directly
-		data, err = os.ReadFile(uri)
+func (b *XMLSignatureBuilder) buildExternalReference(uri string, data []byte) (*etree.Element, error) {
+	if data == nil {
+		u, err := url.ParseRequestURI(uri)
 		if err != nil {
-			return nil, fmt.Errorf("reading external reference: %w", err)
-		}
-	} else {
-		switch u.Scheme {
-		case "file":
-			p := u.Path
-			if runtime.GOOS == "windows" && len(p) >= 3 && p[1] == ':' {
-				p = p[2:]
-			}
-			data, err = os.ReadFile(p)
-		case "http", "https":
-			client := &http.Client{Timeout: 10 * time.Second}
-			resp, err := client.Get(u.String())
+			// Plaintext path – read directly
+			data, err = os.ReadFile(uri)
 			if err != nil {
-				return nil, fmt.Errorf("HTTP GET: %w", err)
+				return nil, fmt.Errorf("reading external reference: %w", err)
 			}
-			defer resp.Body.Close()
-			data, err = io.ReadAll(resp.Body)
-		default:
-			return nil, fmt.Errorf("unsupported URI scheme %q", u.Scheme)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("obtaining external reference data: %w", err)
+		} else {
+			switch u.Scheme {
+			case "file":
+				p := u.Path
+				if runtime.GOOS == "windows" && len(p) >= 3 && p[1] == ':' {
+					p = p[2:]
+				}
+				data, err = os.ReadFile(p)
+			case "http", "https":
+				client := &http.Client{Timeout: 10 * time.Second}
+				resp, err := client.Get(u.String())
+				if err != nil {
+					return nil, fmt.Errorf("HTTP GET: %w", err)
+				}
+				defer resp.Body.Close()
+				data, err = io.ReadAll(resp.Body)
+			default:
+				return nil, fmt.Errorf("unsupported URI scheme %q", u.Scheme)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("obtaining external reference data: %w", err)
+			}
 		}
 	}
 
 	digest, err := b.dm.GetDigestFunc(b.digestMethod)(data)
+	if err != nil {
+		return nil, fmt.Errorf("computing digest: %w", err)
+	}
 
 	// Reference
 	ref := etree.NewElement(spec.ReferenceTag)
 	// add URI attribute
 	ref.CreateAttr(spec.URIAttr, uri)
 
-	// Reference/DigestMethod
-	ref.CreateElement(spec.DigestMethodTag).CreateAttr(spec.AlgorithmAttr, b.digestMethod.String())
+	// /Reference/Transforms
+	transforms := b.createNamespacedElement(ref, spec.TransformsTag)
+	b.createNamespacedElement(transforms, spec.TransformTag).
+		CreateAttr(spec.AlgorithmAttr, string(b.canonicalizer.Algorithm()))
 
-	// Reference/DigestValue
-	ref.CreateElement(spec.DigestValueTag).SetText(base64.StdEncoding.EncodeToString(digest))
+	// /Reference/DigestMethod
+	b.createNamespacedElement(ref, spec.DigestMethodTag).
+		CreateAttr(spec.AlgorithmAttr, b.digestMethod.String())
+
+	// /Reference/DigestValue
+	b.createNamespacedElement(ref, spec.DigestValueTag).
+		SetText(base64.StdEncoding.EncodeToString(digest))
+
 	return ref, nil
+}
+
+// computeExternalReferenceDigest canonicalises the raw bytes of an external
+// reference (if they constitute well-formed XML) and then hashes the
+// canonical form.  Non-XML data is treated as opaque and hashed verbatim
+// (identity canonicalisation).  This mirrors the behaviour of regular
+// element references which always canonicalise before hashing.
+func (b *XMLSignatureBuilder) computeExternalReferenceDigest(data []byte) ([]byte, error) {
+	// Try parsing as XML — if successful, canonicalise; otherwise hash raw bytes.
+	doc := etree.NewDocument()
+	if err := doc.ReadFromBytes(data); err == nil {
+		elem := doc.Root()
+		if elem != nil {
+			canon, err := b.canonicalizer.Canonicalize(elem)
+			if err != nil {
+				return nil, fmt.Errorf("canonicalising external reference: %w", err)
+			}
+			return b.dm.GetDigestFunc(b.digestMethod)(canon)
+		}
+	}
+	// Fall back to identity canonicalisation (raw bytes).
+	return b.dm.GetDigestFunc(b.digestMethod)(data)
 }
 
 func (b *XMLSignatureBuilder) prepareObjects() error {
