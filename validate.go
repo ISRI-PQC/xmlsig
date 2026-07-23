@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -17,6 +18,26 @@ import (
 )
 
 var whiteSpace = regexp.MustCompile(`\s+`)
+// decodeFragment strips the leading '#' from a URI reference and URL-decodes
+// the remainder per RFC 3986 §2.1 (using PathUnescape, not QueryUnescape,
+// so '+' remains literal – correct for fragment identifiers).
+func decodeFragment(uri string) (string, error) {
+	if uri == "" {
+		return "", nil
+	}
+	frag, err := url.PathUnescape(uri[1:])
+	if err != nil {
+		return "", fmt.Errorf("decode fragment %q: %w", uri, err)
+	}
+	return frag, nil
+}
+
+// escapeXPathString makes a raw string safe inside an XPath string literal
+// delimited by single quotes (replaces ' -> '').
+func escapeXPathString(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
 
 var (
 	// ErrMissingSignature indicates that no enveloped signature was found referencing
@@ -290,7 +311,11 @@ references_loop:
 		elContainingSig := el.Copy()
 
 		// --- external references --------------------------------------------------------
-		if ref.URI != "" && !(ref.URI[0] == '#' && elContainingSig.SelectAttrValue(ctx.IdAttribute, "") == ref.URI[1:]) {
+		frag, err := decodeFragment(ref.URI)
+		if err != nil {
+			return err
+		}
+		if ref.URI != "" && !(ref.URI[0] == '#' && elContainingSig.SelectAttrValue(ctx.IdAttribute, "") == frag) {
 			switch {
 			case strings.HasPrefix(ref.URI, "/"),
 				strings.HasPrefix(ref.URI, "http://"),
@@ -329,14 +354,19 @@ references_loop:
 		}
 
 		// Only look up a referenced element if the URI actually points somewhere else.
-		if ref.URI != "" && (ref.URI[0] != '#' || elContainingSig.SelectAttrValue(ctx.IdAttribute, "") != ref.URI[1:]) {
+		frag, err = decodeFragment(ref.URI)
+		if err != nil {
+			return err
+		}
+		if ref.URI != "" && (ref.URI[0] != '#' || elContainingSig.SelectAttrValue(ctx.IdAttribute, "") != frag) {
 			var rawPath string
 
 			switch ref.URI[0] {
 			case '/':
 				rawPath = ref.URI
 			case '#':
-				rawPath = "//*[@" + ctx.IdAttribute + "='" + ref.URI[1:] + "']"
+			escaped := escapeXPathString(frag)
+			rawPath = "//*[@" + ctx.IdAttribute + "='" + escaped + "']"
 			}
 			path, err := etree.CompilePath(rawPath)
 			if err != nil {
@@ -584,7 +614,11 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 		// Traverse references in the signature to determine whether it has at least
 		// one reference to the top level element. If so, conclude the search.
 		for _, ref := range _sig.SignedInfo.References {
-			if ref.URI == "" || ref.URI[1:] == idAttr {
+			frag, err := decodeFragment(ref.URI)
+			if err != nil {
+				return fmt.Errorf("decode fragment %q: %w", ref.URI, err)
+			}
+			if ref.URI == "" || frag == idAttr {
 				sig = _sig
 				return etreeutils.ErrTraversalHalted
 			}
