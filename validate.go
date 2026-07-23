@@ -148,13 +148,87 @@ func (ctx *ValidationContext) digestElement(el *etree.Element, digestAlgorithmId
 	return ctx.digester.GetDigestFunc(spec.XMLDigestAlgorithmID(digestAlgorithmId))(data)
 }
 
-// digestResolvedElement hashes raw bytes produced by ResolveExternalRef.
-// Mirrors buildExternalReference: hashes the raw bytes directly without
-// additional canonicalisation.
+// digestResolvedElement canonicalises raw bytes from ResolveExternalRef
+// (if they constitute well-formed XML) and then hashes the canonical form.
+// Non-XML data is treated as opaque and hashed verbatim.
+// Applies the full transform chain declared in the reference per XML-DSIG §4.3.3.2.
 func (ctx *ValidationContext) digestResolvedElement(
-	raw []byte, digestAlgorithmId string,
+	raw []byte, digestAlgorithmId string, transforms []spec.Transform,
 ) ([]byte, error) {
+	doc := etree.NewDocument()
+	if err := doc.ReadFromBytes(raw); err == nil {
+		elem := doc.Root()
+		if elem != nil {
+			canonicalizer, err := ctx.applyTransformChain(elem, transforms)
+			if err != nil {
+				return nil, err
+			}
+			canon, err := canonicalizer.Canonicalize(elem)
+			if err != nil {
+				return nil, fmt.Errorf("canonicalising external reference: %w", err)
+			}
+			return ctx.digester.GetDigestFunc(spec.XMLDigestAlgorithmID(digestAlgorithmId))(canon)
+		}
+	}
+	// Fall back to identity canonicalisation (raw bytes).
 	return ctx.digester.GetDigestFunc(spec.XMLDigestAlgorithmID(digestAlgorithmId))(raw)
+}
+
+// applyTransformChain executes the transform chain for a reference, returning
+// the resulting canonicalizer. Unlike transform(), it skips enveloped-signature
+// removal (not applicable to isolated payloads) and handles InclusiveNamespaces
+// parameters correctly.
+func (ctx *ValidationContext) applyTransformChain(
+	el *etree.Element,
+	transforms []spec.Transform,
+) (canonicalizers.Canonicalizer, error) {
+	var canonicalizer canonicalizers.Canonicalizer
+
+	for _, transform := range transforms {
+		algo := spec.XMLCanonicalizationAlgorithmID(transform.Algorithm)
+
+		switch algo {
+		case spec.EnvelopedSignatureAlgorithmId:
+			// Skip — enveloped-signature transform is irrelevant for
+			// isolated external payloads (no signature element to remove).
+			continue
+
+		case spec.CanonicalXML10ExclusiveAlgorithmId:
+			prefixList := ""
+			if transform.InclusiveNamespaces != nil {
+				prefixList = transform.InclusiveNamespaces.PrefixList
+			}
+			canonicalizer = canonicalizers.MakeC14N10ExclusiveCanonicalizerWithPrefixList(prefixList)
+
+		case spec.CanonicalXML10ExclusiveWithCommentsAlgorithmId:
+			prefixList := ""
+			if transform.InclusiveNamespaces != nil {
+				prefixList = transform.InclusiveNamespaces.PrefixList
+			}
+			canonicalizer = canonicalizers.MakeC14N10ExclusiveWithCommentsCanonicalizerWithPrefixList(prefixList)
+
+		case spec.CanonicalXML11AlgorithmId:
+			canonicalizer = canonicalizers.MakeC14N11Canonicalizer()
+
+		case spec.CanonicalXML11WithCommentsAlgorithmId:
+			canonicalizer = canonicalizers.MakeC14N11WithCommentsCanonicalizer()
+
+		case spec.CanonicalXML10AlgorithmId:
+			canonicalizer = canonicalizers.MakeC14N10Canonicalizer()
+
+		case spec.CanonicalXML10WithCommentsAlgorithmId:
+			canonicalizer = canonicalizers.MakeC14N10WithCommentsCanonicalizer()
+
+		default:
+			return nil, fmt.Errorf("xmldsig: unknown transform algorithm: %s", transform.Algorithm)
+		}
+	}
+
+	if canonicalizer == nil {
+		canonicalizer = canonicalizers.MakeNullCanonicalizer()
+	}
+
+	return canonicalizer, nil
 }
 
 func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMethodId string, cert []byte, decodedSignature []byte) error {
@@ -225,7 +299,7 @@ references_loop:
 					continue references_loop
 				}
 				digest, err := ctx.digestResolvedElement(
-					resolved, ref.DigestAlgo.Algorithm)
+					resolved, ref.DigestAlgo.Algorithm, ref.Transforms.Transforms)
 				if err != nil {
 					return fmt.Errorf("error digesting external reference: %w", err)
 				}
@@ -509,7 +583,7 @@ func (ctx *ValidationContext) processKeyInfo(sig *spec.Signature) (trustedCert [
 		if sig.KeyInfo.SPKIData != nil {
 			typeNames = append(typeNames, "SPKIData")
 		}
-		return nil, fmt.Errorf("xmldsig: KeyInfo contains %s but no X509Data — current implementatin can not derive trusted verification material", joinStrings(typeNames, ", "))
+		return nil, fmt.Errorf("xmldsig: KeyInfo contains %s but no X509Data — this implementation cannot derive trusted verification material", joinStrings(typeNames, ", "))
 	}
 	// No KeyInfo present. Fall back to the trusted certificate store.
 	switch n := len(ctx.TrustedCertificates); n {

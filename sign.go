@@ -358,44 +358,68 @@ func (b *XMLSignatureBuilder) buildExternalReference(uri string, data []byte) (*
 		}
 	}
 
-	digest, err := b.dm.GetDigestFunc(b.digestMethod)(data)
+	// Build the spec.Reference struct (holds transform chain) and the etree element together.
+	refStruct, refElem := b.newExternalReference(uri)
+
+	// Compute the digest using the same transform chain declared in the reference.
+	digest, err := b.computeReferenceDigest(refStruct, data)
 	if err != nil {
-		return nil, fmt.Errorf("computing digest: %w", err)
+		return nil, err
 	}
 
-	// Reference
-	ref := etree.NewElement(spec.ReferenceTag)
-	// add URI attribute
-	ref.CreateAttr(spec.URIAttr, uri)
+	// Set the digest value on the etree element.
+	refElem.FindElement(spec.DigestValueTag).SetText(base64.StdEncoding.EncodeToString(digest))
+
+	return refElem, nil
+}
+
+// newExternalReference creates a *spec.Reference struct and a corresponding
+// *etree.Element, both populated with the builder's default canonicalization
+// and digest settings.
+func (b *XMLSignatureBuilder) newExternalReference(uri string) (*spec.Reference, *etree.Element) {
+	trans := spec.Transforms{
+		Transforms: []spec.Transform{{
+			Algorithm: string(b.canonicalizer.Algorithm()),
+		}},
+	}
+	refStruct := &spec.Reference{
+		URI:        uri,
+		Transforms: trans,
+		DigestAlgo: spec.DigestMethod{Algorithm: string(b.digestMethod)},
+	}
+
+	// Build the etree element.
+	refElem := etree.NewElement(spec.ReferenceTag)
+	refElem.CreateAttr(spec.URIAttr, uri)
 
 	// /Reference/Transforms
-	transforms := b.createNamespacedElement(ref, spec.TransformsTag)
-	b.createNamespacedElement(transforms, spec.TransformTag).
+	transformsEl := b.createNamespacedElement(refElem, spec.TransformsTag)
+	b.createNamespacedElement(transformsEl, spec.TransformTag).
 		CreateAttr(spec.AlgorithmAttr, string(b.canonicalizer.Algorithm()))
 
 	// /Reference/DigestMethod
-	b.createNamespacedElement(ref, spec.DigestMethodTag).
+	b.createNamespacedElement(refElem, spec.DigestMethodTag).
 		CreateAttr(spec.AlgorithmAttr, b.digestMethod.String())
 
-	// /Reference/DigestValue
-	b.createNamespacedElement(ref, spec.DigestValueTag).
-		SetText(base64.StdEncoding.EncodeToString(digest))
+	// /Reference/DigestValue (placeholder — filled in after digest computation)
+	b.createNamespacedElement(refElem, spec.DigestValueTag)
 
-	return ref, nil
+	return refStruct, refElem
 }
 
-// computeExternalReferenceDigest canonicalises the raw bytes of an external
-// reference (if they constitute well-formed XML) and then hashes the
-// canonical form.  Non-XML data is treated as opaque and hashed verbatim
-// (identity canonicalisation).  This mirrors the behaviour of regular
-// element references which always canonicalise before hashing.
-func (b *XMLSignatureBuilder) computeExternalReferenceDigest(data []byte) ([]byte, error) {
-	// Try parsing as XML — if successful, canonicalise; otherwise hash raw bytes.
+// computeReferenceDigest parses the data as XML, applies the reference's
+// transform chain, and returns the resulting digest.  Non-XML data is
+// treated as opaque and hashed verbatim (identity canonicalisation).
+func (b *XMLSignatureBuilder) computeReferenceDigest(ref *spec.Reference, data []byte) ([]byte, error) {
 	doc := etree.NewDocument()
 	if err := doc.ReadFromBytes(data); err == nil {
 		elem := doc.Root()
 		if elem != nil {
-			canon, err := b.canonicalizer.Canonicalize(elem)
+			canonicalizer, err := b.applyTransformChain(elem, ref.Transforms.Transforms)
+			if err != nil {
+				return nil, fmt.Errorf("applying transform chain: %w", err)
+			}
+			canon, err := canonicalizer.Canonicalize(elem)
 			if err != nil {
 				return nil, fmt.Errorf("canonicalising external reference: %w", err)
 			}
@@ -404,6 +428,60 @@ func (b *XMLSignatureBuilder) computeExternalReferenceDigest(data []byte) ([]byt
 	}
 	// Fall back to identity canonicalisation (raw bytes).
 	return b.dm.GetDigestFunc(b.digestMethod)(data)
+}
+
+// applyTransformChain executes the transform chain for a reference, returning
+// the resulting canonicalizer. Handles InclusiveNamespaces parameters correctly.
+func (b *XMLSignatureBuilder) applyTransformChain(
+	el *etree.Element,
+	transforms []spec.Transform,
+) (canonicalizers.Canonicalizer, error) {
+	var canonicalizer canonicalizers.Canonicalizer
+
+	for _, transform := range transforms {
+		algo := spec.XMLCanonicalizationAlgorithmID(transform.Algorithm)
+
+		switch algo {
+		case spec.EnvelopedSignatureAlgorithmId:
+			// Irrelevant for isolated external payloads.
+			continue
+
+		case spec.CanonicalXML10ExclusiveAlgorithmId:
+			prefixList := ""
+			if transform.InclusiveNamespaces != nil {
+				prefixList = transform.InclusiveNamespaces.PrefixList
+			}
+			canonicalizer = canonicalizers.MakeC14N10ExclusiveCanonicalizerWithPrefixList(prefixList)
+
+		case spec.CanonicalXML10ExclusiveWithCommentsAlgorithmId:
+			prefixList := ""
+			if transform.InclusiveNamespaces != nil {
+				prefixList = transform.InclusiveNamespaces.PrefixList
+			}
+			canonicalizer = canonicalizers.MakeC14N10ExclusiveWithCommentsCanonicalizerWithPrefixList(prefixList)
+
+		case spec.CanonicalXML11AlgorithmId:
+			canonicalizer = canonicalizers.MakeC14N11Canonicalizer()
+
+		case spec.CanonicalXML11WithCommentsAlgorithmId:
+			canonicalizer = canonicalizers.MakeC14N11WithCommentsCanonicalizer()
+
+		case spec.CanonicalXML10AlgorithmId:
+			canonicalizer = canonicalizers.MakeC14N10Canonicalizer()
+
+		case spec.CanonicalXML10WithCommentsAlgorithmId:
+			canonicalizer = canonicalizers.MakeC14N10WithCommentsCanonicalizer()
+
+		default:
+			return nil, fmt.Errorf("xmldsig: unknown transform algorithm: %s", transform.Algorithm)
+		}
+	}
+
+	if canonicalizer == nil {
+		canonicalizer = canonicalizers.MakeNullCanonicalizer()
+	}
+
+	return canonicalizer, nil
 }
 
 func (b *XMLSignatureBuilder) prepareObjects() error {
