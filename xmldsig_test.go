@@ -144,12 +144,14 @@ func validateWithBothLibraries(t *testing.T, root *etree.Element, certBytes []by
 		ctx := lfdsig.NewDefaultValidationContext(&lfdsig.MemoryX509CertificateStore{
 			Roots: []*x509.Certificate{cert},
 		})
+		ctx.IDAttribute = "Id"
 		_, verr := ctx.Validate(valDoc.Root())
 		lfdsigRes.Passed = (verr == nil)
 	case "enveloping":
 		ctx := lfdsig.NewDefaultValidationContext(&lfdsig.MemoryX509CertificateStore{
 			Roots: []*x509.Certificate{cert},
 		})
+		ctx.IDAttribute = "Id"
 		_, verr := ctx.Validate(valDoc.Root())
 		lfdsigRes.Passed = (verr == nil)
 	default:
@@ -174,22 +176,22 @@ func TestSign_EnvelopedSignature(t *testing.T) {
 	}{
 		{
 			name: "simple_document",
-			xml:  `<?xml version="1.0" encoding="UTF-8"?><document><data ID="data1">Important Information</data><data ID="data2">More Information</data></document>`,
+			xml:  `<?xml version="1.0" encoding="UTF-8"?><document><data Id="data1">Important Information</data><data Id="data2">More Information</data></document>`,
 			desc: "Basic enveloped signature",
 		},
 		{
 			name: "document_with_namespaces",
-			xml:  `<?xml version="1.0" encoding="UTF-8"?><doc:Document xmlns:doc="http://example.com/doc" xmlns:data="http://example.com/data"><doc:Header><doc:Title>Test Document</doc:Title></doc:Header><data:Body ID="body"><data:Content>Important Content</data:Content></data:Body></doc:Document>`,
+			xml:  `<?xml version="1.0" encoding="UTF-8"?><doc:Document xmlns:doc="http://example.com/doc" xmlns:data="http://example.com/data"><doc:Header><doc:Title>Test Document</doc:Title></doc:Header><data:Body Id="body"><data:Content>Important Content</data:Content></data:Body></doc:Document>`,
 			desc: "Enveloped signature with multiple namespaces",
 		},
 		{
 			name: "nested_namespaces",
-			xml:  `<?xml version="1.0" encoding="UTF-8"?><root xmlns="http://example.com/default"><parent xmlns:custom="http://example.com/custom"><custom:child ID="child1"><value xmlns:local="http://example.com/local" local:attr="test">Data</value></custom:child></parent></root>`,
+			xml:  `<?xml version="1.0" encoding="UTF-8"?><root xmlns="http://example.com/default"><parent xmlns:custom="http://example.com/custom"><custom:child Id="child1"><value xmlns:local="http://example.com/local" local:attr="test">Data</value></custom:child></parent></root>`,
 			desc: "Complex nested namespace scenario",
 		},
 		{
 			name: "soap_envelope",
-			xml:  `<?xml version="1.0" encoding="UTF-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"><soap:Header><wsse:Security><wsse:UsernameToken><wsse:Username>user</wsse:Username></wsse:UsernameToken></wsse:Security></soap:Header><soap:Body ID="body"><ns:Request xmlns:ns="http://example.com/service"><ns:Data>Request Data</ns:Data></ns:Request></soap:Body></soap:Envelope>`,
+			xml:  `<?xml version="1.0" encoding="UTF-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"><soap:Header><wsse:Security><wsse:UsernameToken><wsse:Username>user</wsse:Username></wsse:UsernameToken></wsse:Security></soap:Header><soap:Body Id="body"><ns:Request xmlns:ns="http://example.com/service"><ns:Data>Request Data</ns:Data></ns:Request></soap:Body></soap:Envelope>`,
 			desc: "SOAP envelope with multiple namespaces",
 		},
 	}
@@ -205,7 +207,7 @@ func TestSign_EnvelopedSignature(t *testing.T) {
 				t.Fatalf("Failed to parse XML: %v", err)
 			}
 
-			_, err := sb.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+			_, err := sb.WithParent(doc.Root(), []string{xmlsig.SignEntireElement}).BuildSignature(signerModule)
 			if err != nil {
 				t.Fatalf("Failed to sign document: %v", err)
 			}
@@ -283,7 +285,7 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 		{
 			name: "object_with_nested_namespaces",
 			objects: []string{
-				`<ComplexData ID="complex" xmlns:ns1="http://ns1.com" xmlns:ns2="http://ns2.com"><ns1:Element><ns2:SubElement attr="value"><LocalElement xmlns:local="http://local.com" local:attr="test">Content</LocalElement></ns2:SubElement></ns1:Element></ComplexData>`,
+				`<ComplexData Id="complex" xmlns:ns1="http://ns1.com" xmlns:ns2="http://ns2.com"><ns1:Element><ns2:SubElement attr="value"><LocalElement xmlns:local="http://local.com" local:attr="test">Content</LocalElement></ns2:SubElement></ns1:Element></ComplexData>`,
 			},
 			desc: "Object with complex nested namespaces",
 		},
@@ -303,7 +305,7 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 				doc.Unindent()
 				objectEntries = append(objectEntries, xmlsig.ObjectEntry{
 					Element:   doc.Root(),
-					IDsToSign: []string{""},
+					IDsToSign: []string{xmlsig.SignEntireElement},
 				})
 			}
 
@@ -494,18 +496,18 @@ func TestSign_MixedSignature(t *testing.T) {
 
 	// Create a document
 	doc := etree.NewDocument()
-	doc.ReadFromString(`<?xml version="1.0" encoding="UTF-8"?><Document xmlns:doc="http://example.com/doc"><doc:Data ID="data1">Main Content</doc:Data><doc:Metadata ID="meta1">Document Metadata</doc:Metadata></Document>`)
+	doc.ReadFromString(`<?xml version="1.0" encoding="UTF-8"?><Document xmlns:doc="http://example.com/doc"><doc:Data Id="data1">Main Content</doc:Data><doc:Metadata Id="meta1">Document Metadata</doc:Metadata></Document>`)
 
 	// Create objects to include
 	objDoc := etree.NewDocument()
-	objDoc.ReadFromString(`<Timestamp ID="timestamp" xmlns:ts="http://example.com/timestamp"><ts:Time>2024-01-01T12:00:00Z</ts:Time><ts:Nonce>123456</ts:Nonce></Timestamp>`)
+	objDoc.ReadFromString(`<Timestamp Id="timestamp" xmlns:ts="http://example.com/timestamp"><ts:Time>2024-01-01T12:00:00Z</ts:Time><ts:Nonce>123456</ts:Nonce></Timestamp>`)
 
 	// Create external reference
 	extPayload := []byte(`<External id="ext-1"><Data>External Resource</Data></External>`)
 
 	// Sign with mixed references
 	_, err := sb.WithParent(
-		doc.Root(), []string{"", "meta1", "data1"},
+		doc.Root(), []string{xmlsig.SignEntireElement, "meta1", "data1"},
 	).WithObject(
 		objDoc.Root(), []string{"timestamp"},
 	).WithExternalRef(xmlsig.ExternalRef{
@@ -568,7 +570,7 @@ func TestSign_NamespaceHandling(t *testing.T) {
 	}{
 		{
 			name: "default_namespace_inheritance",
-			xml:  `<?xml version="1.0" encoding="UTF-8"?><Document xmlns="http://example.com/default"><Data ID="data1"><SubData>Content</SubData></Data></Document>`,
+			xml:  `<?xml version="1.0" encoding="UTF-8"?><Document xmlns="http://example.com/default"><Data Id="data1"><SubData>Content</SubData></Data></Document>`,
 			desc: "Default namespace inheritance",
 		},
 		{
@@ -599,7 +601,7 @@ func TestSign_NamespaceHandling(t *testing.T) {
 
 			_, err := sb.WithParent(
 				doc.Root(),
-				[]string{""},
+				[]string{xmlsig.SignEntireElement},
 			).BuildSignature(signerModule)
 
 			// Export to verify namespace preservation
@@ -647,7 +649,7 @@ func TestSign_SpecialCases(t *testing.T) {
 
 		_, err := sb.WithParent(
 			doc.Root(),
-			[]string{""},
+			[]string{xmlsig.SignEntireElement},
 		).BuildSignature(signerModule)
 		if err != nil {
 			t.Fatalf("Failed to sign deeply nested document: %v", err)
@@ -696,7 +698,7 @@ func TestSign_PerformanceWithLargeDocuments(t *testing.T) {
 	// Create large document
 	xml := `<?xml version="1.0" encoding="UTF-8"?><LargeDocument>`
 	for i := 0; i < 1000; i++ {
-		xml += fmt.Sprintf(`<Item ID="item%d"><Name>Item Name %d</Name><Value>%d</Value><Description>This is a description for item number %d</Description></Item>`, i, i, i*100, i)
+		xml += fmt.Sprintf(`<Item Id="item%d"><Name>Item Name %d</Name><Value>%d</Value><Description>This is a description for item number %d</Description></Item>`, i, i, i*100, i)
 	}
 	xml += "</LargeDocument>"
 
@@ -709,7 +711,7 @@ func TestSign_PerformanceWithLargeDocuments(t *testing.T) {
 
 	_, err := sb.WithParent(
 		doc.Root(),
-		[]string{""},
+		[]string{xmlsig.SignEntireElement},
 	).BuildSignature(signerModule)
 	duration := time.Since(start)
 
@@ -744,7 +746,7 @@ func BenchmarkSign_EnvelopedSignature(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_, err := sb.WithParent(
 			doc.Root(),
-			[]string{""},
+			[]string{xmlsig.SignEntireElement},
 		).BuildSignature(signerModule)
 		if err != nil {
 			b.Fatalf("Failed to sign: %v", err)
@@ -759,7 +761,7 @@ func BenchmarkSign_EnvelopingSignature(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := sb.WithObject(objDoc.Root(), []string{""}).BuildSignature(signerModule)
+		_, err := sb.WithObject(objDoc.Root(), []string{xmlsig.SignEntireElement}).BuildSignature(signerModule)
 
 		if err != nil {
 			b.Fatalf("Failed to sign: %v", err)
@@ -781,7 +783,7 @@ func TestKeyInfo_VerificationRequiresX509Data(t *testing.T) {
 	builder.WithCerts([][]byte{certDER})
 	builder.WithKeyName("MyTestKey")
 
-	_, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	_, err := builder.WithParent(doc.Root(), []string{xmlsig.SignEntireElement}).BuildSignature(signerModule)
 	if err != nil {
 		t.Fatalf("Failed to sign: %v", err)
 	}
@@ -818,7 +820,7 @@ func TestKeyInfo_AbsentKeyInfoWithSingleCert(t *testing.T) {
 
 	builder, signerModule, certDER := createSignatureBuilder(t)
 	builder.WithCerts([][]byte{certDER})
-	_, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	_, err := builder.WithParent(doc.Root(), []string{xmlsig.SignEntireElement}).BuildSignature(signerModule)
 	if err != nil {
 		t.Fatalf("Failed to sign: %v", err)
 	}
@@ -849,7 +851,7 @@ func TestKeyInfo_AbsentKeyInfoWithMultipleCerts(t *testing.T) {
 
 	builder, signerModule, certDER := createSignatureBuilder(t)
 	builder.WithCerts([][]byte{certDER})
-	_, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	_, err := builder.WithParent(doc.Root(), []string{xmlsig.SignEntireElement}).BuildSignature(signerModule)
 	if err != nil {
 		t.Fatalf("Failed to sign: %v", err)
 	}
@@ -885,7 +887,7 @@ func TestKeyInfo_X509DataStillWorks(t *testing.T) {
 	builder.WithCerts([][]byte{certDER})
 	// No WithKeyName -- only X509Data
 
-	sigEl, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	sigEl, err := builder.WithParent(doc.Root(), []string{xmlsig.SignEntireElement}).BuildSignature(signerModule)
 	if err != nil {
 		t.Fatalf("Failed to sign: %v", err)
 	}
@@ -926,7 +928,7 @@ func TestKeyInfo_KeyNamePlusX509Data(t *testing.T) {
 	builder.WithCerts([][]byte{certDER})
 	builder.WithKeyName("prod-server-01")
 
-	sigEl, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	sigEl, err := builder.WithParent(doc.Root(), []string{xmlsig.SignEntireElement}).BuildSignature(signerModule)
 	if err != nil {
 		t.Fatalf("Failed to sign: %v", err)
 	}
@@ -952,7 +954,7 @@ func TestKeyInfo_KeyNamePlusX509Data(t *testing.T) {
 }
 
 // =============================================================================
-// Tests for MAJOR-S-007: Signature Properties / Object ID support
+// Tests for MAJOR-S-007: Signature Properties / Object Id support
 // =============================================================================
 
 func TestSign_SignatureProperties(t *testing.T) {
@@ -973,7 +975,7 @@ func TestSign_SignatureProperties(t *testing.T) {
 	_, err := builder.
 		WithSignatureId("sig-1").
 		WithSignatureProperties(spDoc.Root()).
-		WithParent(doc.Root(), []string{""}).
+		WithParent(doc.Root(), []string{xmlsig.SignEntireElement}).
 		BuildSignature(signerModule)
 	if err != nil {
 		t.Fatalf("Failed to sign with properties: %v", err)
@@ -1033,7 +1035,7 @@ func TestSign_MultipleSignatureProperties(t *testing.T) {
 	_, err := builder.
 		WithSignatureId("sig-1").
 		WithSignatureProperties(sp1Doc.Root(), sp2Doc.Root()).
-		WithParent(doc.Root(), []string{""}).
+		WithParent(doc.Root(), []string{xmlsig.SignEntireElement}).
 		BuildSignature(signerModule)
 	if err != nil {
 		t.Fatalf("Failed to sign with multiple properties: %v", err)
@@ -1108,7 +1110,7 @@ func TestValidateShape_DefaultNamespaceWorks(t *testing.T) {
 	builder, signerModule, certDER := createSignatureBuilder(t)
 	builder.WithCerts([][]byte{certDER})
 
-	_, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	_, err := builder.WithParent(doc.Root(), []string{xmlsig.SignEntireElement}).BuildSignature(signerModule)
 	if err != nil {
 		t.Fatalf("failed to sign: %v", err)
 	}

@@ -20,6 +20,12 @@ import (
 	"github.com/beevik/etree"
 )
 
+// isEntireElement reports whether id is the "sign the whole element" sentinel
+// (either the named constant or the legacy empty-string).
+func isEntireElement(id string) bool {
+	return id == "" || id == SignEntireElement
+}
+
 // Returns the signature element. If parent was set, it will have the signature appended to it in memory.
 func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule) (*etree.Element, error) {
 	xmlSignatureAlgorithmID, err := cm.GetXMLSignatureAlgorithmID()
@@ -40,7 +46,7 @@ func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule)
 	if b.parent != nil {
 		for _, id := range b.parentElementIDsToSign {
 			xpath := fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, (id))
-			if e := b.parent.FindElement(xpath); id != "" && e == nil {
+			if e := b.parent.FindElement(xpath); !isEntireElement(id) && e == nil {
 				return nil, fmt.Errorf("xmldsig: parent element with %s=%q not found: %w", b.IdAttribute, id, ErrParentElementNotFound)
 			}
 		}
@@ -126,7 +132,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		// /SignedInfo/Reference
 		referenceToAdd := b.createNamespacedElement(signedInfo, spec.ReferenceTag)
 
-		if currentID != "" {
+		if !isEntireElement(currentID) {
 			referenceToAdd.CreateAttr(spec.URIAttr, "#"+currentID)
 			elementToReference = b.parent.FindElement(fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, currentID))
 			if elementToReference == nil {
@@ -562,16 +568,14 @@ func (b *XMLSignatureBuilder) prepareObjects() error {
 		obj := etree.NewElement(b.Prefix + ":" + spec.ObjectTag)
 		obj.AddChild(o)
 
-		// if IDsToSign contains empty string, we need to add new ID
-		if slices.Contains(IDsToSign, "") {
+		// if IDsToSign contains the entire-element sentinel, we need to add a new ID
+		if slices.ContainsFunc(IDsToSign, isEntireElement) {
 			obj.CreateAttr(b.IdAttribute, "obj"+strconv.Itoa(i))
 			IDsToSign = append(IDsToSign, "obj"+strconv.Itoa(i))
 			i += 1
 
-			// also remove the original empty string
-			IDsToSign = slices.DeleteFunc(IDsToSign, func(s string) bool {
-				return s == ""
-			})
+			// also remove the original sentinel value
+			IDsToSign = slices.DeleteFunc(IDsToSign, isEntireElement)
 		}
 
 		// replace the entry in place

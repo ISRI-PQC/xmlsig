@@ -9,6 +9,16 @@ import (
 	"github.com/beevik/etree"
 )
 
+// SignEntireElement is a sentinel value for IDsToSign passed to WithParent
+// and WithObject, indicating that the entire parent/Object element should be
+// signed as an enveloped signature.
+//
+// Unlike the deprecated empty-string literal (""), this named constant cannot
+// accidentally collide with a real element's Id attribute. The leading '#'
+// is illegal in XML NCNames, making collisions practically impossible.
+// Both values are accepted for backward compatibility.
+const SignEntireElement = "#_XMLODSIG_SIGN_ENTIRE_"
+
 type ObjectEntry struct {
 	Element   *etree.Element
 	IDsToSign []string
@@ -48,7 +58,7 @@ type XMLSignatureBuilder struct {
 }
 
 // NewXMLSignatureBuilder creates a new XMLSignatureBuilder
-// The default ID attribute is "ID" and the default prefix is "ds".
+// The default ID attribute is "Id" and the default prefix is "ds".
 // The default canonicalizer is C14N11.
 // The default digest method is SHA256.
 func NewXMLSignatureBuilder(dm crypto.XMLDigestModule) *XMLSignatureBuilder {
@@ -118,7 +128,10 @@ func (b *XMLSignatureBuilder) WithKeyName(name string) *XMLSignatureBuilder {
 	return b
 }
 
-// "" empty string in IDsToSign represents signing the whole parent as enveloped signature
+// IDsToSign accepts ordinary element IDs to sign individually, or spec.SignEntireElement
+// to sign the entire parent element as an enveloped signature.
+// Passing an empty string ("") is accepted for backward compatibility but deprecated;
+// use spec.SignEntireElement instead.
 func (b *XMLSignatureBuilder) WithParent(parent *etree.Element, IDsToSign []string) *XMLSignatureBuilder {
 	b.parent = parent
 	b.parentElementIDsToSign = IDsToSign
@@ -129,7 +142,8 @@ func (b *XMLSignatureBuilder) WithParent(parent *etree.Element, IDsToSign []stri
 //
 // - IDsToSign specifies children of `element` which are supposed to be referenced (thus signed) in the signature
 //
-//   - "" empty string in the IDsToSign denotes that <ds:Object> should receive it's own ID and be signed as a whole
+//   - spec.SignEntireElement denotes that <ds:Object> should receive its own ID and be signed as a whole
+//   - An empty string ("") is accepted for backward compatibility but deprecated; use spec.SignEntireElement instead.
 func (b *XMLSignatureBuilder) WithObject(element *etree.Element, IDsToSign []string) *XMLSignatureBuilder {
 	b.objects = append(b.objects, ObjectEntry{Element: element, IDsToSign: IDsToSign})
 	return b
