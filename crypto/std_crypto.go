@@ -13,6 +13,13 @@ import (
 	"cyber.ee/agile/xmlsig/spec"
 )
 
+// Domain errors returned by standard crypto implementations.
+var (
+	ErrUnsupportedDigestAlgorithm = errors.New("xmldsig: unsupported digest algorithm")
+	ErrSHA1NotAllowed             = errors.New("xmldsig: SHA-1 is not allowed as signature hash algorithm")
+	ErrUnknownSignatureAlgorithm  = errors.New("xmldsig: unknown signature algorithm ID")
+)
+
 // === Implementation of XMLDigestModule using Go's standard crypto library ===
 type standardDigestModule struct {}
 
@@ -34,7 +41,7 @@ func (s standardDigestModule) GetDigestFunc(digestAlgoId spec.XMLDigestAlgorithm
     return func(input []byte) ([]byte, error){
         h, ok := m[digestAlgoId]
         if !ok {
-            return nil, errors.New("unsupported digest algo id")
+            return nil, ErrUnsupportedDigestAlgorithm
         }
 
         hh := h.New()
@@ -72,7 +79,7 @@ func (m standardCryptoSignerModule) GetXMLSignatureAlgorithmID() (algoId spec.XM
 	case *rsa.PrivateKey:
 		switch m.hashAlgo {
 		case crypto.SHA1:
-			return "", errors.New("SHA-1 is not allowed as signature hash algorithm")
+			return "", ErrSHA1NotAllowed
 		case crypto.SHA256:
 			return spec.RSASHA256SignatureMethod, nil
 		case crypto.SHA384:
@@ -83,7 +90,7 @@ func (m standardCryptoSignerModule) GetXMLSignatureAlgorithmID() (algoId spec.XM
 	case *ecdsa.PrivateKey:
 		switch m.hashAlgo {
 		case crypto.SHA1:
-			return "", errors.New("SHA-1 is not allowed as signature hash algorithm")
+			return "", ErrSHA1NotAllowed
 		case crypto.SHA256:
 			return spec.ECDSASHA256SignatureMethod, nil
 		case crypto.SHA384:
@@ -93,7 +100,7 @@ func (m standardCryptoSignerModule) GetXMLSignatureAlgorithmID() (algoId spec.XM
 		}
 	}
 
-	return "", errors.New("signature algorithm is currently not supported for XML signing, implement it in xmldsig/crypto.go")
+	return "", errors.New("xmldsig: signature algorithm is currently not supported for XML signing, implement it in xmldsig/crypto.go")
 }
 
 func (m standardCryptoSignerModule) SignSignedInfo(signedInfo []byte) (sig []byte, err error) {
@@ -142,7 +149,7 @@ func (m standardCryptoVerifierModuleWithNoRevocationCheck) VerifySignedInfo(
 	// Reject SHA-1 signature methods consistently with the signer path
 	switch algoId {
 	case spec.RSASHA1SignatureMethod, spec.ECDSASHA1SignatureMethod:
-		return errors.New("SHA-1 is not allowed as signature hash algorithm")
+		return ErrSHA1NotAllowed
 	}
 
 	var hash crypto.Hash
@@ -160,7 +167,7 @@ func (m standardCryptoVerifierModuleWithNoRevocationCheck) VerifySignedInfo(
 	case spec.ECDSASHA512SignatureMethod:
 		hash = crypto.SHA512
 	default:
-		return errors.New("unknown XMLSignatureAlgorithmID")
+		return ErrUnknownSignatureAlgorithm
 	}
 
 	// Raw RSA public key path (from inline KeyValue/RSAKeyValue).
@@ -187,7 +194,7 @@ func (m standardCryptoVerifierModuleWithNoRevocationCheck) VerifySignedInfo(
 	case spec.ECDSASHA512SignatureMethod:
 		certAlgo = x509.ECDSAWithSHA512
 	default:
-		return errors.New("unknown XMLSignatureAlgorithmID")
+		return ErrUnknownSignatureAlgorithm
 	}
 
 	x509cert, err := x509.ParseCertificate(certOrPubKey)

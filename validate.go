@@ -22,7 +22,20 @@ var (
 	// ErrMissingSignature indicates that no enveloped signature was found referencing
 	// the top level element passed for signature verification.
 	ErrMissingSignature = errors.New("missing signature referencing the top-level element")
+	// ErrInvalidSignature indicates the Signature element does not conform to the
+	// expected XML-DSIG shape.
 	ErrInvalidSignature = errors.New("invalid Signature")
+	// ErrParentElementNotFound indicates that a parent element identified by ID
+	// could not be located during signature construction.
+	ErrParentElementNotFound = errors.New("xmldsig: parent element not found")
+	// ErrObjectElementNotFound indicates that an element referenced by an Object
+	// could not be located during signature construction.
+	ErrObjectElementNotFound = errors.New("xmldsig: object element not found")
+	// ErrUnknownTransform indicates a transform algorithm URI is not recognised.
+	ErrUnknownTransform = errors.New("xmldsig: unknown transform algorithm")
+	// ErrReferencedElementNotFound indicates that a URI-based reference could not
+	// be resolved to an element during validation.
+	ErrReferencedElementNotFound = errors.New("xmldsig: referenced element not found")
 )
 
 // ResolveFn resolves an external reference URI to its raw byte payload.
@@ -128,7 +141,7 @@ func (ctx *ValidationContext) transform(
 			canonicalizer = canonicalizers.MakeC14N10WithCommentsCanonicalizer()
 
 		default:
-			return nil, fmt.Errorf("xmldsig: unknown transform algorithm: %s", algo)
+			return nil, fmt.Errorf("xmldsig: unknown transform algorithm %q: %w", algo, ErrUnknownTransform)
 		}
 	}
 
@@ -220,7 +233,7 @@ func (ctx *ValidationContext) applyTransformChain(
 			canonicalizer = canonicalizers.MakeC14N10WithCommentsCanonicalizer()
 
 		default:
-			return nil, fmt.Errorf("xmldsig: unknown transform algorithm: %s", transform.Algorithm)
+			return nil, fmt.Errorf("xmldsig: unknown transform algorithm %q: %w", transform.Algorithm, ErrUnknownTransform)
 		}
 	}
 
@@ -331,7 +344,7 @@ references_loop:
 			}
 			elContainingSig = el.FindElementPath(path)
 			if elContainingSig == nil {
-				return fmt.Errorf("xmldsig: error finding referenced element: %s", rawPath)
+				return fmt.Errorf("xmldsig: error finding referenced element %q: %w", rawPath, ErrReferencedElementNotFound)
 			}
 		}
 

@@ -41,7 +41,7 @@ func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule)
 		for _, id := range b.parentElementIDsToSign {
 			xpath := fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, (id))
 			if e := b.parent.FindElement(xpath); id != "" && e == nil {
-				return nil, fmt.Errorf("xmldsig: parent's element with ID %s not found", b.IdAttribute)
+				return nil, fmt.Errorf("xmldsig: parent element with %s=%q not found: %w", b.IdAttribute, id, ErrParentElementNotFound)
 			}
 		}
 	}
@@ -130,7 +130,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 			referenceToAdd.CreateAttr(spec.URIAttr, "#"+currentID)
 			elementToReference = b.parent.FindElement(fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, currentID))
 			if elementToReference == nil {
-				return nil, fmt.Errorf("parent element not found: %s", currentID)
+				return nil, fmt.Errorf("xmldsig: parent element not found: %s: %w", currentID, ErrParentElementNotFound)
 			}
 		} else {
 			referenceToAdd.CreateAttr(spec.URIAttr, "")
@@ -194,7 +194,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 
 			elementToReference := object.FindElement(fmt.Sprintf(".//[@%s='%s']", b.IdAttribute, currentID))
 			if elementToReference == nil {
-				return nil, fmt.Errorf("element from object not found: %s", currentID)
+				return nil, fmt.Errorf("xmldsig: object element not found: %s: %w", currentID, ErrObjectElementNotFound)
 			}
 
 			referenceToAdd := b.createNamespacedElement(signedInfo, spec.ReferenceTag)
@@ -498,7 +498,7 @@ func (b *XMLSignatureBuilder) applyTransformChain(
 			canonicalizer = canonicalizers.MakeC14N10WithCommentsCanonicalizer()
 
 		default:
-			return nil, fmt.Errorf("xmldsig: unknown transform algorithm: %s", transform.Algorithm)
+			return nil, fmt.Errorf("xmldsig: unknown transform algorithm %q: %w", transform.Algorithm, ErrUnknownTransform)
 		}
 	}
 
