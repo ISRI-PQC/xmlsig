@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"cyber.ee/agile/xmlsig/canonicalizers"
 	c "cyber.ee/agile/xmlsig/crypto"
@@ -24,9 +25,15 @@ var (
 	ErrInvalidSignature = errors.New("invalid Signature")
 )
 
+// ResolveFn resolves an external reference URI to its raw byte payload.
+// Return nil when the URI is unavailable; the caller decides whether that
+// constitutes a validation error.
+type ResolveFn func(uri string) ([]byte, error)
+
 type ValidationContext struct {
 	TrustedCertificates [][]byte
 	IdAttribute         string
+	ResolveExternalRef  ResolveFn // optional; nil => unresolved externals are skipped
 	verifier            c.XMLSignatureVerifierModule
 	digester            c.XMLDigestModule
 }
@@ -141,6 +148,15 @@ func (ctx *ValidationContext) digestElement(el *etree.Element, digestAlgorithmId
 	return ctx.digester.GetDigestFunc(spec.XMLDigestAlgorithmID(digestAlgorithmId))(data)
 }
 
+// digestResolvedElement hashes raw bytes produced by ResolveExternalRef.
+// Mirrors buildExternalReference: hashes the raw bytes directly without
+// additional canonicalisation.
+func (ctx *ValidationContext) digestResolvedElement(
+	raw []byte, digestAlgorithmId string,
+) ([]byte, error) {
+	return ctx.digester.GetDigestFunc(spec.XMLDigestAlgorithmID(digestAlgorithmId))(raw)
+}
+
 func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMethodId string, cert []byte, decodedSignature []byte) error {
 	// Use the canonical SignedInfo bytes computed during findSignature.
 	// This ensures we verify against the SAME bytes that were signed.
@@ -186,6 +202,45 @@ references_loop:
 	for _, ref := range sig.SignedInfo.References {
 		elContainingSig := el.Copy()
 
+		// --- external references --------------------------------------------------------
+		if ref.URI != "" && !(ref.URI[0] == '#' && elContainingSig.SelectAttrValue(ctx.IdAttribute, "") == ref.URI[1:]) {
+			switch {
+			case strings.HasPrefix(ref.URI, "/"),
+				strings.HasPrefix(ref.URI, "http://"),
+				strings.HasPrefix(ref.URI, "https://"),
+				strings.HasPrefix(ref.URI, "file:"),
+				ref.URI[0] != '#':
+				// Truly external URI.
+				if ctx.ResolveExternalRef == nil {
+					continue references_loop
+				}
+				resolved, err := ctx.ResolveExternalRef(ref.URI)
+				if err != nil {
+					return fmt.Errorf("resolving external reference %q: %w", ref.URI, err)
+				}
+				if resolved == nil {
+					// Resolver returned nil with no error — either the URI is
+					// genuinely unknown or the payload is empty. Skip gracefully
+					// so later references are still validated.
+					continue references_loop
+				}
+				digest, err := ctx.digestResolvedElement(
+					resolved, ref.DigestAlgo.Algorithm)
+				if err != nil {
+					return fmt.Errorf("error digesting external reference: %w", err)
+				}
+				decodedDigestValue, err := base64.StdEncoding.DecodeString(ref.DigestValue)
+				if err != nil {
+					return fmt.Errorf("error decoding digest value: %w", err)
+				}
+				if subtle.ConstantTimeCompare(digest, decodedDigestValue) != 1 {
+					return fmt.Errorf("digest is not valid for '%s'", ref.URI)
+				}
+				continue references_loop
+			}
+			// Fragment reference (#id) — fall through to the element lookup below.
+		}
+
 		// Only look up a referenced element if the URI actually points somewhere else.
 		if ref.URI != "" && (ref.URI[0] != '#' || elContainingSig.SelectAttrValue(ctx.IdAttribute, "") != ref.URI[1:]) {
 			var rawPath string
@@ -195,11 +250,6 @@ references_loop:
 				rawPath = ref.URI
 			case '#':
 				rawPath = "//*[@" + ctx.IdAttribute + "='" + ref.URI[1:] + "']"
-			default:
-				// signature probably contains a reference to an external document,
-				//return nil, errors.New("unsupported reference URI: " + ref.URI)
-				// TODO: handle external references
-				continue references_loop
 			}
 			path, err := etree.CompilePath(rawPath)
 			if err != nil {

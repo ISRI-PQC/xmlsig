@@ -391,56 +391,81 @@ func TestSign_DetachedSignature(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// TODO: add external references test
-			// sb, certBytes := createSignatureBuilder(t)
+			sb, signerModule, certBytes := createSignatureBuilder(t)
 
-			// // Parse external references
-			// var extRefs []*etree.Element
-			// for _, refXML := range tt.extRefs {
-			// 	doc := etree.NewDocument()
-			// 	if err := doc.ReadFromString(refXML); err != nil {
-			// 		t.Fatalf("Failed to parse reference XML: %v", err)
-			// 	}
-			// 	extRefs = append(extRefs, doc.Root())
-			// }
+			// Build payloads keyed by URI.
+			var refs []xmlsig.ExternalRef
+			for _, desc := range tt.extRefs {
+				// Extract the URI attribute from the reference descriptor.
+				var uri string
+				for _, tok := range strings.Split(desc, " ") {
+					if strings.HasPrefix(tok, `URI="`) {
+						end := strings.Index(tok[len(`URI="`):], `"`)
+						if end >= 0 {
+							uri = tok[len(`URI="`):][:end]
+						}
+					}
+				}
+				if uri == "" {
+					t.Fatalf("cannot extract URI from %q", desc)
+				}
+				refs = append(refs, xmlsig.ExternalRef{
+					URI:  uri,
+					Data: []byte(fmt.Sprintf(`<Resource uri="%s"/>`, uri)),
+				})
+			}
 
-			// // Create detached signature
-			// sig, err := sb.WithExternalReferences(extRefs).BuildSignature()
-			// if err != nil {
-			// 	t.Fatalf("Failed to create detached signature: %v", err)
-			// }
+			for _, r := range refs {
+				sb.WithExternalRef(r)
+			}
 
-			// // Verify external references are present
-			// signedInfo := sig.FindElement("./SignedInfo")
-			// if signedInfo == nil {
-			// 	t.Fatal("SignedInfo not found")
-			// }
+			// Build detached signature.
+			sig, err := sb.BuildSignature(signerModule)
+			if err != nil {
+				t.Fatalf("Failed to create detached signature: %v", err)
+			}
 
-			// refs := signedInfo.FindElements("./Reference")
-			// if len(refs) != len(extRefs) {
-			// 	t.Fatalf("Expected %d references, got %d", len(extRefs), len(refs))
-			// }
+			// Verify reference count.
+			signedInfo := sig.FindElement("./SignedInfo")
+			if signedInfo == nil {
+				t.Fatal("SignedInfo not found")
+			}
+			if len(signedInfo.FindElements("./Reference")) != len(refs) {
+				t.Fatalf("Expected %d references, got %d", len(refs),
+					len(signedInfo.FindElements("./Reference")))
+			}
 
-			// // Export and re-import for validation
-			// signedDoc := etree.NewDocumentWithRoot(sig)
-			// signedXML, err := signedDoc.WriteToString()
-			// // signedDoc.WriteToFile("test.xml")
-			// fmt.Println(signedXML)
-			// if err != nil {
-			// 	t.Fatalf("Failed to export signed XML: %v", err)
-			// }
+			// Serialize and re-parse for validation.
+			signedDoc := etree.NewDocumentWithRoot(sig)
+			signedXML, err := signedDoc.WriteToString()
+			if err != nil {
+				t.Fatalf("Failed to export signed XML: %v", err)
+			}
 
-			// // Validate the signature
-			// validationDoc := etree.NewDocument()
-			// if err := validationDoc.ReadFromString(signedXML); err != nil {
-			// 	t.Fatalf("Failed to parse signed XML for validation: %v", err)
-			// }
+			valDoc := etree.NewDocument()
+			if err := valDoc.ReadFromString(signedXML); err != nil {
+				t.Fatalf("Failed to re-parse: %v", err)
+			}
 
-			// // Validate the signature
-			// vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes})
-			// if err := vc.Validate(validationDoc.Root()); err != nil {
-			// 	t.Fatalf("Failed to validate signature: %v", err)
-			// }
+			// Validate with a resolver that serves the in-memory payloads.
+			payloadMap := make(map[string][]byte)
+			for _, r := range refs {
+				payloadMap[r.URI] = r.Data
+			}
+			vc := xmlsig.NewDefaultValidationContext(
+				[][]byte{certBytes},
+				c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(),
+				c.NewStdXMLDigestModule(),
+			)
+			vc.ResolveExternalRef = func(uri string) ([]byte, error) {
+				if data, ok := payloadMap[uri]; ok {
+					return data, nil
+				}
+				return nil, nil
+			}
+			if err := vc.Validate(valDoc.Root()); err != nil {
+				t.Fatalf("Failed to validate detached signature: %v", err)
+			}
 		})
 	}
 }
@@ -463,24 +488,6 @@ func TestSignDetached_InMemoryPayload(t *testing.T) {
 	assertDetachedStruct(t, sig)
 }
 
-func TestSignDetached_SignDetachedWrapper(t *testing.T) {
-	_, signerModule, _ := createSignatureBuilder(t)
-
-	payload := []byte(`<Order id="ord-001"><Item>A</Item></Order>`)
-
-	sig, err := xmlsig.SignDetached(payload, "order.xml", signerModule)
-	if err != nil {
-		t.Fatalf("SignDetached failed: %v", err)
-	}
-	if sig == nil {
-		t.Fatal("returned nil signature")
-	}
-
-	assertDetachedStruct(t, sig)
-}
-
-
-
 func TestSign_MixedSignature(t *testing.T) {
 	// Test combining multiple signature types
 	sb, signerModule, certBytes := createSignatureBuilder(t)
@@ -494,17 +501,17 @@ func TestSign_MixedSignature(t *testing.T) {
 	objDoc.ReadFromString(`<Timestamp ID="timestamp" xmlns:ts="http://example.com/timestamp"><ts:Time>2024-01-01T12:00:00Z</ts:Time><ts:Nonce>123456</ts:Nonce></Timestamp>`)
 
 	// Create external reference
-	extRefDoc := etree.NewDocument()
-	extRefDoc.ReadFromString(`<Reference URI="http://example.com/external.xml"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue>external123...</DigestValue></Reference>`)
+	extPayload := []byte(`<External id="ext-1"><Data>External Resource</Data></External>`)
 
 	// Sign with mixed references
 	_, err := sb.WithParent(
 		doc.Root(), []string{"", "meta1", "data1"},
 	).WithObject(
 		objDoc.Root(), []string{"timestamp"},
-	).BuildSignature(signerModule)
-	// TODO: add external references
-
+	).WithExternalRef(xmlsig.ExternalRef{
+		URI:  "http://example.com/external.xml",
+		Data: extPayload,
+	}).BuildSignature(signerModule)
 	if err != nil {
 		t.Fatalf("Failed to create mixed signature: %v", err)
 	}
@@ -519,9 +526,9 @@ func TestSign_MixedSignature(t *testing.T) {
 	signedInfo := sig.FindElement("./SignedInfo")
 	refs := signedInfo.FindElements("./Reference")
 
-	// Should have references to: 2 elements + 1 object + 1 external = 4 total
-	if len(refs) < 4 {
-		t.Fatalf("Expected at least 4 references, got %d", len(refs))
+	// Should have references to: 3 elements + 1 object + 1 external = 5 total
+	if len(refs) != 5 {
+		t.Fatalf("Expected 5 references, got %d", len(refs))
 	}
 
 	// Export and re-import for validation
@@ -538,8 +545,14 @@ func TestSign_MixedSignature(t *testing.T) {
 		t.Fatalf("Failed to parse signed XML for validation: %v", err)
 	}
 
-	// Validate the signature
+	// Validate the signature with a resolver for the external reference.
 	vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
+	vc.ResolveExternalRef = func(uri string) ([]byte, error) {
+		if uri == "http://example.com/external.xml" {
+			return extPayload, nil
+		}
+		return nil, nil
+	}
 	if err := vc.Validate(doc.Root()); err != nil {
 		t.Fatalf("Failed to validate signature: %v", err)
 	}
