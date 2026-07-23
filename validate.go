@@ -438,16 +438,55 @@ func removeSignatureElement(el *etree.Element) {
 // encoding/xml unmarshal directly to convert to a convenient go struct. This presents a problem in some cases because
 // when an xml element repeats under the parent, the last element will win and/or be appended. We need to assert that
 // the Signature object matches the expected shape of a Signature object.
+// ErrMalformedSignatureElement signals that a candidate Signature element
+// violates the XML-DSIG structural invariant: its required children either
+// appear with the wrong multiplicity or belong to the wrong namespace.
+var ErrMalformedSignatureElement = errors.New("malformed Signature element")
+
 func validateShape(signatureEl *etree.Element) error {
 	children := signatureEl.ChildElements()
 
-	childCounts := map[string]int{}
-	for _, child := range children {
-		childCounts[child.Tag]++
+	// Build a namespace context so we can resolve each child's Space prefix
+	// to an actual namespace URI. Start from the parent chain, then fold
+	// in the Signature element's own namespace declarations.
+	nsCtx, err := etreeutils.NSBuildParentContext(signatureEl)
+	if err != nil {
+		return fmt.Errorf("building namespace context: %w", err)
+	}
+	nsCtx, err = nsCtx.SubContext(signatureEl)
+	if err != nil {
+		return fmt.Errorf("capturing signature namespace context: %w", err)
 	}
 
-	validateCount := childCounts[spec.SignedInfoTag] == 1 && childCounts[spec.KeyInfoTag] <= 1 && childCounts[spec.SignatureValueTag] == 1
-	if !validateCount {
+	// DSIG-permitted children and their cardinality:
+	//   SignedInfo   : exactly 1
+	//   SignatureValue: exactly 1
+	//   KeyInfo      : 0 .. 1
+	//   Object       : 0 .. *
+	//   SignatureProperties: 0 .. *
+	var signedInfo, signatureValue, keyInfo int
+	for _, child := range children {
+		ns, ok := nsCtx.Prefixes[child.Space]
+		if !ok || ns != spec.XmlDSigNamespace {
+			continue // ignore elements from other namespaces
+		}
+		switch child.Tag {
+		case spec.SignedInfoTag:
+			signedInfo++
+		case spec.SignatureValueTag:
+			signatureValue++
+		case spec.KeyInfoTag:
+			keyInfo++
+		case spec.ObjectTag,
+			spec.SignaturePropertiesTag:
+			// multiples allowed — no upper bound check
+		default:
+			// Unexpected DSIG-tagged child — ignore (loose tolerance);
+			// the mandatory-element checks below still protect us.
+		}
+	}
+
+	if signedInfo != 1 || signatureValue != 1 || keyInfo > 1 {
 		return ErrInvalidSignature
 	}
 	return nil

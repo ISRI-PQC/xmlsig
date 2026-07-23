@@ -1059,3 +1059,73 @@ func TestSign_MultipleSignatureProperties(t *testing.T) {
 		t.Fatalf("validation failed: %v", err)
 	}
 }
+
+// =============================================================================
+// Tests for MED-002: validateShape namespace-enforcement
+// =============================================================================
+
+// TestValidateShape_ForeignNamespaceRejected ensures that a Signature whose
+// children carry XML-DSIG tag names but belong to a DIFFERENT namespace is
+// rejected during shape validation.  This guards against namespace-injection
+// attacks where an attacker crafts <evil:SignedInfo> to poison the tag-count.
+func TestValidateShape_ForeignNamespaceRejected(t *testing.T) {
+	// Construct a tampered Signature manually.
+	tampered := `<Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+		<evil:SignedInfo xmlns:evil="http://evil.example.com">
+			<ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+			<ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+			<ds:Reference URI="#data"><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>aGVsbG8=</ds:DigestValue></ds:Reference>
+		</evil:SignedInfo>
+		<ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+			<ds:X509Data><ds:X509Certificate>MIIB</ds:X509Certificate></ds:X509Data>
+		</ds:KeyInfo>
+		<ds:SignatureValue xmlns:ds="http://www.w3.org/2000/09/xmldsig#">dGVzdA==</ds:SignatureValue>
+	</Signature>`
+
+	doc := etree.NewDocument()
+	if err := doc.ReadFromString(tampered); err != nil {
+		t.Fatalf("failed to parse tampered XML: %v", err)
+	}
+
+	vc := xmlsig.NewDefaultValidationContext(nil, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
+	err := vc.Validate(doc.Root())
+	if err == nil {
+		t.Fatal("expected validation to reject Signature with foreign-namespace SignedInfo")
+	}
+	if !strings.Contains(err.Error(), "invalid Signature") && !strings.Contains(err.Error(), "malformed") {
+		t.Fatalf("expected error about invalid/malformed Signature, got: %v", err)
+	}
+	t.Logf("Correctly rejected: %v", err)
+}
+
+// TestValidateShape_DefaultNamespaceWorks verifies that a Signature
+// whose children have NO prefix but declare the XML-DSIG namespace as the
+// DEFAULT namespace validates successfully.
+func TestValidateShape_DefaultNamespaceWorks(t *testing.T) {
+	doc := etree.NewDocument()
+	doc.ReadFromString(`<Root xmlns="urn:test"><Data>NS-default</Data></Root>`)
+
+	builder, signerModule, certDER := createSignatureBuilder(t)
+	builder.WithCerts([][]byte{certDER})
+
+	_, err := builder.WithParent(doc.Root(), []string{""}).BuildSignature(signerModule)
+	if err != nil {
+		t.Fatalf("failed to sign: %v", err)
+	}
+
+	// Re-parse to exercise shape validation from scratch.
+	xmlOut, err := doc.WriteToString()
+	if err != nil {
+		t.Fatalf("failed to serialize: %v", err)
+	}
+	valDoc := etree.NewDocument()
+	if err := valDoc.ReadFromString(xmlOut); err != nil {
+		t.Fatalf("failed to re-parse: %v", err)
+	}
+
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
+	if err := vc.Validate(valDoc.Root()); err != nil {
+		t.Fatalf("validation failed: %v", err)
+	}
+	t.Log("Default-namespace Signature validated successfully")
+}
