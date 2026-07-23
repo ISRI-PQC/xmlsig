@@ -57,6 +57,27 @@ func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule)
 		return nil, fmt.Errorf("xmldsig: error while preparing objects: %w", err)
 	}
 
+	// Pre-generate SignedProperties wrapper so the Target attr can reference
+	// the soon-to-be-created <ds:Signature> element.
+	var wrapped *etree.Element
+	var signedPropsId string
+	if len(b.signedSignatureProperties) > 0 {
+		if b.signatureId == "" {
+			b.signatureId = "sig-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		}
+		target := "#" + b.signatureId
+		wrapped = etree.NewElement(b.Prefix + ":" + spec.SignedPropertiesTag)
+		wrapped.Space = b.Prefix
+		signedPropsId = "sp-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		wrapped.CreateAttr(b.IdAttribute, signedPropsId)
+		for _, prop := range b.signedSignatureProperties {
+			p := prop.Copy()
+			p.CreateAttr("Target", target)
+			wrapped.AddChild(p)
+		}
+		b.signedSignatureProperties = nil // consumed
+	}
+
 	// create signature
 	sig := &etree.Element{
 		Tag:   spec.SignatureTag,
@@ -71,6 +92,80 @@ func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule)
 	if err != nil {
 		return nil, fmt.Errorf("xmldsig: failed to construct signed info: %w", err)
 	}
+
+	// Bind SignedProperties to SignedInfo (digest + reference) BEFORE copying.
+	if wrapped != nil {
+		// The C14N 1.1 canonicalizer in this library does NOT walk parent
+		// trees to collect namespace declarations.  The validator compensates by
+		// calling CollectAllNamespacesForNonExclusiveCanonicalizer (because
+		// IsExclusive() returns false).  Mirror that enrichment so the digest
+		// matches.
+		//
+		// Steps:
+		// 1. Wire the tree: b.parent → sig → wrapped
+		// 2. Enrich wrapped with ancestor namespace declarations (mirrors
+		//    the validator's CollectAllNamespacesForNonExclusiveCanonicalizer)
+		// 3. Canonicalize — the element now carries all needed decls
+		// 4. Detach everything, leaving behind only the computed digest
+
+		// Save the original element pointer before enrichment, because
+		// CollectAllNamespacesForNonExclusiveCanonicalizer returns a NEW
+		// enriched copy — the defer must remove the ORIGINAL that was added
+		// to sig, not the enriched copy that lives nowhere near sig.
+		originalWrapped := wrapped
+
+		// Defer cleanup guarantees the DOM is restored on every return path
+		// (success, error, or panic).
+		needsCleanup := false
+		defer func() {
+			if needsCleanup {
+				sig.RemoveChild(originalWrapped)
+				if b.parent != nil {
+					b.parent.RemoveChild(sig)
+				}
+			}
+		}()
+
+		// 1. Wire the tree
+		if b.parent != nil {
+			b.parent.AddChild(sig)
+		}
+		sig.AddChild(wrapped)
+		needsCleanup = true
+
+		// 2. Enrich wrapped with ancestor namespace declarations
+		//    (mirrors validate.go line ~390)
+		wrapped, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(wrapped, wrapped)
+		if err != nil {
+			return nil, fmt.Errorf("xmldsig: enrich SignedProperties: %w", err)
+		}
+
+		// 3. Canonicalize
+		canonicalData, err := b.canonicalizer.Canonicalize(wrapped)
+		if err != nil {
+			return nil, fmt.Errorf("xmldsig: canonicalize SignedProperties: %w", err)
+		}
+		digestBytes, err := b.dm.GetDigestFunc(b.digestMethod)(canonicalData)
+		if err != nil {
+			return nil, fmt.Errorf("xmldsig: digest SignedProperties: %w", err)
+		}
+
+		// 4. Detach everything (cleanup before re-building below)
+		needsCleanup = false // cleaned up by defer
+
+		ref := b.createNamespacedElement(signedInfo, spec.ReferenceTag)
+		ref.CreateAttr(spec.URIAttr, "#"+signedPropsId)
+
+		transforms := b.createNamespacedElement(ref, spec.TransformsTag)
+		b.createNamespacedElement(transforms, spec.TransformTag).
+			CreateAttr(spec.AlgorithmAttr, string(b.canonicalizer.Algorithm()))
+
+		b.createNamespacedElement(ref, spec.DigestMethodTag).
+			CreateAttr(spec.AlgorithmAttr, b.digestMethod.String())
+		b.createNamespacedElement(ref, spec.DigestValueTag).
+			SetText(base64.StdEncoding.EncodeToString(digestBytes))
+	}
+
 	sig.AddChild(signedInfo)
 
 	if b.parent != nil {
@@ -106,8 +201,12 @@ func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule)
 		sig.AddChild(objEntry.Element)
 	}
 
-	for _, sp := range b.signatureProperties {
+	for _, sp := range b.unsignedSignatureProperties {
 		sig.AddChild(sp)
+	}
+
+	if wrapped != nil {
+		sig.AddChild(wrapped)
 	}
 
 	return sig, nil

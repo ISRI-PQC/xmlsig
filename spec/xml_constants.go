@@ -25,6 +25,7 @@ const (
 	ManifestTag               = "Manifest"
 	SignaturePropertiesTag    = "SignatureProperties"
 	SignaturePropertyTag      = "SignatureProperty"
+	SignedPropertiesTag       = "SignedProperties"
 	KeyNameTag                = "KeyName"
 	KeyValueTag               = "KeyValue"
 	RSAPublicKeyTag           = "RSAPublicKey"

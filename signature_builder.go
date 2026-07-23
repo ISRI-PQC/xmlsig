@@ -154,14 +154,17 @@ type ExternalRef struct {
 //
 // # Typical Construction Flow
 //
-//	1. Create a builder: NewXMLSignatureBuilder(dm)
-//	2. (Optional) Customize settings: WithIdAttribute, WithPrefix, WithCanonicalizer, WithDigestMethod
-//	3. Attach the element to sign: WithParent(parentElem, idsToSign)
-//	4. (Optional) Embed extra data: WithObject(childElem, idsToSign)
-//	5. (Optional) Attach identity info: WithCerts(certDERs), WithKeyName(name)
-//	6. (Optional) Add detached refs: WithExternalReferences(urls), WithExternalRef(extRef)
-//	7. (Optional) Append qualifying sig properties: WithSignatureProperties(props...)
-//	8. Serialize + sign: buildXML() -> Sign()
+//  1. Create a builder: NewXMLSignatureBuilder(dm)
+//  2. (Optional) Customize settings: WithIdAttribute, WithPrefix, WithCanonicalizer, WithDigestMethod
+//  3. Attach the element to sign: WithParent(parentElem, idsToSign)
+//  4. (Optional) Embed extra data: WithObject(childElem, idsToSign)
+//  5. (Optional) Attach identity info: WithCerts(certDERs), WithKeyName(name)
+//  6. (Optional) Add detached refs: WithExternalReferences(urls), WithExternalRef(extRef)
+//  7. (Optional) Append UNSIGNED qualifying sig properties:
+//     WithUnsignedSignatureProperties(...)
+//     7b. (Optional) Append SIGNED qualifying sig properties (QSCD/EIDAS):
+//     WithSignedSignatureProperties(...)
+//  8. Serialize + sign: buildXML() -> Sign()
 //
 // # Method Interaction Rules
 //
@@ -204,9 +207,10 @@ type XMLSignatureBuilder struct {
 
 	objects []ObjectEntry
 
-	externalReferenceURIs []string
-	externalRefs          []ExternalRef
-	signatureProperties   []*etree.Element
+	externalReferenceURIs       []string
+	externalRefs                []ExternalRef
+	unsignedSignatureProperties []*etree.Element
+	signedSignatureProperties   []*etree.Element
 }
 
 // NewXMLSignatureBuilder initializes a builder with sensible defaults.
@@ -406,12 +410,12 @@ func (b *XMLSignatureBuilder) WithParent(parent *etree.Element, IDsToSign []stri
 //
 // # How It Works
 //
-//   1. The supplied element is deep-copied into a newly-created <ds:Object>.
-//   2. If IDsToSign contains [SignEntireElement], the Object itself gets an Id
-//      attribute and a corresponding <Reference> pointing to it.
-//   3. If IDsToSign lists concrete element IDs, each is turned into a
-//      <Reference URI="#<id>"> inside SignedInfo.
-//   4. The Object receives an auto-generated Id ("objN") for internal tracking.
+//  1. The supplied element is deep-copied into a newly-created <ds:Object>.
+//  2. If IDsToSign contains [SignEntireElement], the Object itself gets an Id
+//     attribute and a corresponding <Reference> pointing to it.
+//  3. If IDsToSign lists concrete element IDs, each is turned into a
+//     <Reference URI="#<id>"> inside SignedInfo.
+//  4. The Object receives an auto-generated Id ("objN") for internal tracking.
 //
 // # Parameters
 //
@@ -455,32 +459,84 @@ func (b *XMLSignatureBuilder) WithObjects(objects []ObjectEntry) *XMLSignatureBu
 	return b
 }
 
-// WithSignatureProperties attaches qualifying-signature metadata to the
-// <ds:Signature> element.
+// WithUnsignedSignatureProperties attaches unqualified metadata elements
+// directly beneath <ds:Signature>.
 //
-// Per XML-DSIG §5.5, qualifying signatures carry <SignatureProperties> that
-// convey supplemental information such as timestamps, policy identifiers, or
-// countersignatures. This method inserts whatever elements you pass directly
-// beneath <ds:Signature> — it does NOT wrap them in <SignatureProperties> for
-// you.
+// Per XML-DSIG §5.5, <SignatureProperties> conveys supplemental information
+// such as timestamps, policy identifiers, or countersignatures. This method
+// inserts whatever elements you pass directly — the caller is responsible for
+// wrapping them in <ds:SignatureProperties> if desired.
+//
+// These elements are NOT included in <SignedInfo>/<References> and therefore
+// are NOT cryptographically protected by the signature.
 //
 // # Typical Usage
 //
-//	// Manually construct a Timestamp element
-//	tp := etree.NewElement("ds:Timestamp")
+//	// Unqualified timestamp — visible but not signed
+//	tp := etree.NewElement("ds:SignatureProperties")
 //	tp.Space = "ds"
-//	tp.SetText("2025-01-15T10:30:00Z")
-//	b.WithSignatureProperties(tp)
+//	tp.CreateAttr("Id", "ts-unqual")
+//	tp.AddChild(etree.NewElement("ds:SignatureProperty").SetText("2025-01-15T10:30:00Z"))
+//	b.WithUnsignedSignatureProperties(tp)
 //
 // # Warning
 //
 // The caller is responsible for ensuring correct namespace prefixes and
 // element names. Incorrectly formed elements will produce signatures that
 // fail schema validation.
-func (b *XMLSignatureBuilder) WithSignatureProperties(
+func (b *XMLSignatureBuilder) WithUnsignedSignatureProperties(
 	props ...*etree.Element,
 ) *XMLSignatureBuilder {
-	b.signatureProperties = append(b.signatureProperties, props...)
+	b.unsignedSignatureProperties = append(b.unsignedSignatureProperties, props...)
+	return b
+}
+
+// WithSignedSignatureProperties attaches qualifying-signature metadata that IS
+// cryptographically bound to the signature via a <Reference> in <SignedInfo>.
+//
+// Per ETSI EN 319 102-1 (XAdES) and ETSI TS 102 221 (§5.9.2), a "qualified
+// signature" requires a <SignedProperties> element inside <SignatureProperties>
+// that contains claims such as SigningTime, SigningCertificate, and SigPolicyId.
+// This method:
+//
+//  1. Wraps the supplied <SignatureProperty> elements in a <SignedProperties>
+//     element with an auto-generated Id.
+//  2. Sets the Target attribute on each <SignatureProperty> to point to
+//     the <ds:Signature> element (using its Id).
+//  3. Injects a <Reference URI="#<signedPropsId">> into <SignedInfo>.
+//
+// The resulting structure mirrors the XAdES profile:
+//
+//	<ds:Signature Id="sig-1">
+//	  ...
+//	  <ds:SignedProperties Id="sp-1">
+//	    <ds:SignatureProperty Target="#sig-1">
+//	      <etsi:SigningTime>2025-01-15T10:30:00Z</etsi:SigningTime>
+//	    </ds:SignatureProperty>
+//	  </ds:SignedProperties>
+//	</ds:Signature>
+//
+// # Typical Usage
+//
+//	// Create a SigningTime claim
+//	cpDoc := etree.NewDocument()
+//	cpDoc.ReadFromString(`<ds:SignatureProperty xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:etsi="http://uri.etsi.org/01903/v1.3.2#">
+//	  <etsi:SigningTime>2025-01-15T10:30:00Z</etsi:SigningTime>
+//
+// </ds:SignatureProperty>`)
+//
+//	b.WithSignedSignatureProperties(cpDoc.Root())
+//
+// # Warning
+//
+// Each supplied element must be a <ds:SignatureProperty>. The builder wraps
+// them in <ds:SignedProperties>; do NOT pass a <ds:SignedProperties> element
+// itself. Namespace prefixes on the <SignatureProperty> children are preserved
+// as-is.
+func (b *XMLSignatureBuilder) WithSignedSignatureProperties(
+	props ...*etree.Element,
+) *XMLSignatureBuilder {
+	b.signedSignatureProperties = append(b.signedSignatureProperties, props...)
 	return b
 }
 
@@ -491,11 +547,11 @@ func (b *XMLSignatureBuilder) WithSignatureProperties(
 //
 // For each URI:
 //
-//   1. At sign time, the library performs an HTTP GET to retrieve the resource.
-//   2. If the response parses as well-formed XML, the canonicalizer (chosen via
-//      WithCanonicalizer) processes it before hashing.
-//   3. If the response is NOT valid XML (binary, JSON, etc.), the raw bytes
-//      are hashed directly.
+//  1. At sign time, the library performs an HTTP GET to retrieve the resource.
+//  2. If the response parses as well-formed XML, the canonicalizer (chosen via
+//     WithCanonicalizer) processes it before hashing.
+//  3. If the response is NOT valid XML (binary, JSON, etc.), the raw bytes
+//     are hashed directly.
 //
 // # Limitations
 //
