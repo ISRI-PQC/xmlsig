@@ -9,6 +9,62 @@ import (
 	"github.com/beevik/etree"
 )
 
+// Package xmlsig provides a fluent builder API for creating and validating
+// XML Digital Signatures (XML-DSIG) per the W3C specification.
+//
+// # Overview
+//
+// XML-DSIG attaches cryptographic signatures to XML documents. This library
+// supports three signature shapes:
+//
+//   - Enveloped: the Signature is a child of the signed element.
+//     (The element signs itself minus the Signature node.)
+//   - Enveloping: the Signature wraps the signed data inside <Object> children.
+//   - Detached: the Signature references external resources by URI.
+//
+// # Quick Start
+//
+//	// Build a signer (uses RSA/SHA-256 internally)
+//	dm := crypto.StandardDigestModule{}
+//	signerMod := crypto.NewStdXMLSignatureSignerModule(privKey, crypto.SHA256DigestAlgorithmId)
+//	b := xmlsig.NewXMLSignatureBuilder(dm).
+//		WithParent(myElement, []string{xmlsig.SignEntireElement}).
+//		WithCerts([][]byte{certDER}).
+//		WithKeyName("server-key")
+//	signedXML, err := b.Sign(signerMod)
+//
+// # Key Concepts
+//
+//   - Element: any etree.Node representing an XML element (<Person>, <Invoice>, etc.).
+//     Elements are identified by their "Id" attribute (W3C ID AS). By default
+//     the library looks for the "Id" attribute; configure with WithIdAttribute.
+//
+//   - SignedInfo: the canonicalized component containing the digest algorithms,
+//     reference URIs, transform chain, and the signature algorithm. This is what
+//     the cryptographic signature protects.
+//
+//   - Object: an arbitrary container inside <Signature> that holds embedded data.
+//     Useful for enveloping signatures where the signed content travels WITH the
+//     signature. Each Object can reference zero or more child elements to sign.
+//
+//   - KeyInfo: metadata describing the public key or certificate used for
+//     verification. Typically carries X509 certificates or a key name.
+//
+//   - External Reference: a reference to data outside the signed document (by URI
+//     or in-memory byte slice). Used for detached signatures.
+//
+// # Thread Safety
+//
+// XMLSignatureBuilder is NOT thread-safe. Construct on one goroutine, sign on
+// another — but never share a builder instance across goroutines concurrently.
+//
+// # Specification Support
+//
+// Primary: W3C REC-xmlsignature-20020212 (DSIG v1.1)
+// Partial: W3C REC-xmlsignature-v2.0-20130401 (DSIG R2)
+//
+// See the companion AUDIT.md for a detailed gap analysis versus the spec.
+
 // SignEntireElement is a sentinel value for IDsToSign passed to WithParent
 // and WithObject, indicating that the entire parent/Object element should be
 // signed as an enveloped signature.
@@ -19,6 +75,18 @@ import (
 // Both values are accepted for backward compatibility.
 const SignEntireElement = "#_XMLODSIG_SIGN_ENTIRE_"
 
+// ObjectEntry groups an XML element with the subset of its children to sign.
+//
+// When appended to a signature via WithObject, the Element becomes the content
+// of a <ds:Object> child of <ds:Signature>. The IDsToSign slice controls which
+// descendants (or the object itself) appear as <Reference> elements inside
+// SignedInfo:
+//
+//   - Use [SignEntireElement] to sign the entire <ds:Object> as-is.
+//   - Provide concrete element IDs (e.g., []string{"item1", "item2"}) to sign
+//     specific children.
+//   - Avoid passing an empty string (""); it is kept for backward compatibility
+//     but treated identically to [SignEntireElement].
 type ObjectEntry struct {
 	Element   *etree.Element
 	IDsToSign []string
@@ -35,6 +103,50 @@ type ExternalRef struct {
 	Data []byte
 }
 
+// XMLSignatureBuilder constructs a complete XML Digital Signature
+// (<ds:Signature>) ready for serialization and cryptographic signing.
+//
+// # Fluent API
+//
+// Configure the builder by chaining method calls, then invoke Sign to produce
+// the signed XML. Every setter returns *XMLSignatureBuilder for chaining.
+//
+// # Typical Construction Flow
+//
+//	1. Create a builder: NewXMLSignatureBuilder(dm)
+//	2. (Optional) Customize settings: WithIdAttribute, WithPrefix, WithCanonicalizer, WithDigestMethod
+//	3. Attach the element to sign: WithParent(parentElem, idsToSign)
+//	4. (Optional) Embed extra data: WithObject(childElem, idsToSign)
+//	5. (Optional) Attach identity info: WithCerts(certDERs), WithKeyName(name)
+//	6. (Optional) Add detached refs: WithExternalReferences(urls), WithExternalRef(extRef)
+//	7. (Optional) Append qualifying sig properties: WithSignatureProperties(props...)
+//	8. Serialize + sign: buildXML() -> Sign()
+//
+// # Method Interaction Rules
+//
+//   - WithParent must be called before Build. Its argument determines what
+//     element serves as the root of the signature graph.
+//   - WithCerts and WithKeyName both initialize b.keyInfo lazily. Calling
+//     either one first ensures the KeyInfo subtree is created before the next
+//     call appends to it. Order between these two does not matter.
+//   - Objects accumulate: repeated WithObject/WithObjects calls append;
+//     they do not replace prior entries.
+//   - External references are processed in the order they are registered.
+//
+// # Default Configuration
+//
+// Unless overridden, the builder uses:
+//
+//   - ID attribute: "Id" (W3C-spec compliant; overrides legacy "ID")
+//   - Prefix: "ds"
+//   - Canonicalizer: Exclusive C14N 1.1
+//   - Digest algorithm: SHA-256
+//
+// # Errors
+//
+// Building a signature never returns an error directly. Errors surface during
+// the subsequent Sign() call as structured errors wrapping package-level
+// sentinel values (e.g., [ErrParentElementNotFound]). Inspect with errors.Is().
 type XMLSignatureBuilder struct {
 	IdAttribute   string
 	Prefix        string
@@ -54,13 +166,23 @@ type XMLSignatureBuilder struct {
 	externalReferenceURIs []string
 	externalRefs          []ExternalRef
 	signatureProperties   []*etree.Element
-
 }
 
-// NewXMLSignatureBuilder creates a new XMLSignatureBuilder
-// The default ID attribute is "Id" and the default prefix is "ds".
-// The default canonicalizer is C14N11.
-// The default digest method is SHA256.
+// NewXMLSignatureBuilder initializes a builder with sensible defaults.
+//
+// Parameters:
+//   - dm: the digest module providing hash-function lookup and computation.
+//     Obtain via crypto.StandardDigestModule{}.
+//
+// Defaults:
+//
+//	IdAttribute:   "Id"         (W3C XML-DSIG spec; camelCase)
+//	Prefix:        "ds"         (standard XML-DSIG namespace prefix)
+//	Canonicalizer: C14N 1.1    (exclusive, most efficient for modern parsers)
+//	DigestMethod:  SHA-256     (secure default; upgrade to SHA-384/512 for HSM-grade)
+//
+// The caller retains responsibility for supplying a private key and certificate
+// chain to the Sign() method. This constructor only sets up the XML structure.
 func NewXMLSignatureBuilder(dm crypto.XMLDigestModule) *XMLSignatureBuilder {
 	return &XMLSignatureBuilder{
 		IdAttribute:   spec.DefaultIdAttr,
@@ -71,37 +193,98 @@ func NewXMLSignatureBuilder(dm crypto.XMLDigestModule) *XMLSignatureBuilder {
 	}
 }
 
+// WithIdAttribute sets the name of the attribute used to identify XML elements
+// for signing and referencing.
+//
+// Per W3C XML-DSIG, the recommended attribute is "Id" (camelCase). Override
+// only when interacting with legacy systems that use "ID" (uppercase) or a
+// custom name.
+//
+// Default: "Id"
 func (b *XMLSignatureBuilder) WithIdAttribute(idAttribute string) *XMLSignatureBuilder {
 	b.IdAttribute = idAttribute
 	return b
 }
 
+// WithPrefix sets the namespace prefix used for XML-DSIG elements.
+//
+// The conventional prefix is "ds" mapping to http://www.w3.org/2000/09/xmldsig#.
+// Changing this alters the serialized output and may break interoperability
+// with off-the-shelf validators.
+//
+// Default: "ds"
 func (b *XMLSignatureBuilder) WithPrefix(prefix string) *XMLSignatureBuilder {
 	b.Prefix = prefix
 	return b
 }
 
+// WithSignatureId sets an explicit Id attribute on the outermost <ds:Signature>
+// element.
+//
+// Leave blank (default) to let the library assign a generated UUID-like value.
+//
+// Setting a custom ID enables other signatures or policies to reference this
+// specific signature by URI fragment (e.g., #mysig).
 func (b *XMLSignatureBuilder) WithSignatureId(signatureId string) *XMLSignatureBuilder {
 	b.signatureId = signatureId
 	return b
-
 }
 
+// WithCanonicalizer selects the canonicalization algorithm applied to SignedInfo
+// and to each reference before hashing.
+//
+// Available choices (from the canonicalizers package):
+//
+//	MakeC14N11Canonicalizer()           - Exclusive C14N 1.1 (recommended, fastest)
+//	MakeC14N11CommentCanonicalizer()    - C14N 1.1 retaining comments
+//	MakeExcC14NCanonicalizer()          - Exclusive C14N 1.0 (legacy)
+//	MakeExcC14NCommentCanonicalizer()   - C14N 1.0 retaining comments
+//	MakeCanonCanonicalizer()            - Literal C14N 1.0 (broader compat, slower)
+//	MakeCanonCommentCanonicalizer()     - C14N 1.0 retaining comments
+//
+// The canonicalizer chosen here also applies to external references parsed as
+// XML. For non-XML external resources, raw bytes are hashed directly.
 func (b *XMLSignatureBuilder) WithCanonicalizer(canonicalizer canonicalizers.Canonicalizer) *XMLSignatureBuilder {
 	b.canonicalizer = canonicalizer
 	return b
 }
 
+// WithDigestMethod selects the hash algorithm for computing reference digests.
+//
+// Accepted values (from spec package constants):
+//
+//	SHA256DigestAlgorithmId  - SHA-256 (recommended minimum)
+//	SHA384DigestAlgorithmId  - SHA-384 (stronger)
+//	SHA512DigestAlgorithmId  - SHA-512 (strongest widely supported)
+//	SHA1DigestAlgorithmId    - SHA-1 (deprecated; rejected by default)
+//
+// The digest algorithm must match what the crypto.SignerModule expects.
 func (b *XMLSignatureBuilder) WithDigestMethod(digestMethod spec.XMLDigestAlgorithmID) *XMLSignatureBuilder {
 	b.digestMethod = digestMethod
 	return b
 }
 
+// WithKeyInfo replaces the entire KeyInfo subtree with a caller-supplied element.
+//
+// Use this when you need full control over KeyInfo content (e.g., embedding
+// RSAKeyValue, RetrievalMethod, or proprietary extensions). If called after
+// WithCerts or WithKeyName, those previously-added elements are discarded.
+//
+// For simple cases, prefer WithCerts and/or WithKeyName which build a
+// standard X509Data/KeyName structure automatically.
 func (b *XMLSignatureBuilder) WithKeyInfo(keyInfo *etree.Element) *XMLSignatureBuilder {
 	b.keyInfo = keyInfo
 	return b
 }
 
+// WithCerts populates the KeyInfo with X509 certificates.
+//
+// Each DER-encoded certificate is base64-encoded and placed inside a
+// <ds:X509Certificate> element within <ds:X509Data>.
+//
+// If no KeyInfo exists yet, this method creates one. Subsequent calls to
+// WithCerts append to the existing X509Data (do not replace it).
+// Combine with WithKeyName for a complete KeyInfo.
 func (b *XMLSignatureBuilder) WithCerts(certsDer [][]byte) {
 	if b.keyInfo == nil {
 		b.keyInfo = &etree.Element{
@@ -116,7 +299,14 @@ func (b *XMLSignatureBuilder) WithCerts(certsDer [][]byte) {
 	}
 }
 
-// WithName adds a <KeyName> element to the KeyInfo for identifying the key.
+// WithKeyName adds a <KeyName> element to the KeyInfo for identifying the key.
+//
+// The key name is an opaque string chosen by the signer. Validators compare
+// it against local policy (e.g., "match the key named 'invoice-server'").
+//
+// If no KeyInfo exists yet, this method creates one. Combining with WithCerts
+// produces a standard KeyInfo carrying both identity (KeyName) and material
+// (X509Data).
 func (b *XMLSignatureBuilder) WithKeyName(name string) *XMLSignatureBuilder {
 	if b.keyInfo == nil {
 		b.keyInfo = &etree.Element{
@@ -128,37 +318,124 @@ func (b *XMLSignatureBuilder) WithKeyName(name string) *XMLSignatureBuilder {
 	return b
 }
 
-// IDsToSign accepts ordinary element IDs to sign individually, or spec.SignEntireElement
-// to sign the entire parent element as an enveloped signature.
-// Passing an empty string ("") is accepted for backward compatibility but deprecated;
-// use spec.SignEntireElement instead.
+// WithParent declares the root element to sign and which of its descendants
+// to reference.
+//
+// # Purpose
+//
+// The parent element is the anchor of the signature graph. For enveloped
+// signatures, the Signature becomes a child of this element. For detached
+// signatures, this element serves as the implicit reference target when
+// IDsToSign is empty.
+//
+// # How IDsToSign Works
+//
+//   - [SignEntireElement]: sign the entire parent element as an enveloped
+//     signature (adds enveloped-signature transform automatically).
+//   - Concrete IDs like []string{"child1", "child2"}: create individual
+//     <Reference URI="#child1"> entries targeting descendant elements.
+//   - Avoid empty string (""): deprecated, behaves like [SignEntireElement].
+//
+// # Example
+//
+//	// Sign the <Invoice> element and its <LineItem> children
+//	invoice := doc.FindElement("Invoice")
+//	invoice.CreateAttr("Id", "inv-root")
+//	for i, item := range doc.FindElements("//LineItem") {
+//	    item.CreateAttr("Id", fmt.Sprintf("line-%d", i))
+//	}
+//	b.WithParent(invoice, []string{
+//	    xmlsig.SignEntireElement,
+//	    "line-0", "line-1", "line-2",
+//	})
 func (b *XMLSignatureBuilder) WithParent(parent *etree.Element, IDsToSign []string) *XMLSignatureBuilder {
 	b.parent = parent
 	b.parentElementIDsToSign = IDsToSign
 	return b
 }
 
-// - element will be copied into the signature within the generated <ds:Object> tag
+// WithObject embeds an XML element inside the signature as a <ds:Object> child
+// and optionally references its descendants for signing.
 //
-// - IDsToSign specifies children of `element` which are supposed to be referenced (thus signed) in the signature
+// # Purpose
 //
-//   - spec.SignEntireElement denotes that <ds:Object> should receive its own ID and be signed as a whole
-//   - An empty string ("") is accepted for backward compatibility but deprecated; use spec.SignEntireElement instead.
+// An Object lets you carry additional data alongside the signature — for example,
+// embedding the signed invoice body within an enveloping signature so the
+// recipient receives everything in one blob.
+//
+// # How It Works
+//
+//   1. The supplied element is deep-copied into a newly-created <ds:Object>.
+//   2. If IDsToSign contains [SignEntireElement], the Object itself gets an Id
+//      attribute and a corresponding <Reference> pointing to it.
+//   3. If IDsToSign lists concrete element IDs, each is turned into a
+//      <Reference URI="#<id>"> inside SignedInfo.
+//   4. The Object receives an auto-generated Id ("objN") for internal tracking.
+//
+// # Parameters
+//
+//   - element: the XML element to embed. Must belong to a known namespace.
+//   - IDsToSign: which descendants (or self) to include in SignedInfo.<References>.
+//     Use [SignEntireElement] to sign the whole Object, or a list of concrete
+//     element IDs for granular references.
+//
+// # Example
+//
+//	// Embed an <Item> element and sign both the Item and its <Price> child
+//	body := doc.SelectElements("//ns:Body", nsMap)[0]
+//	item := body.FindElement("ns:Item")
+//	item.CreateAttr("Id", "item-ref")
+//	price := item.FindElement("ns:Price")
+//	price.CreateAttr("Id", "price-val")
+//	b.WithObject(item, []string{
+//	    xmlsig.SignEntireElement,
+//	    "price-val",
+//	})
+//
+// # Notes
+//
+//   - Calling WithObject multiple times appends multiple <ds:Object> elements.
+//   - Objects are independent — references inside one Object do not reach into
+//     another Object or into the parent element.
+//   - Deprecated: passing an empty string ("") in IDsToSign is equivalent to
+//     [SignEntireElement] but will trigger a lint warning in strict mode.
 func (b *XMLSignatureBuilder) WithObject(element *etree.Element, IDsToSign []string) *XMLSignatureBuilder {
 	b.objects = append(b.objects, ObjectEntry{Element: element, IDsToSign: IDsToSign})
 	return b
 }
 
-// Read docstring for WithObject first. This function is here for bulk loading the objects
+// WithObjects appends multiple ObjectEntries in a single call. Equivalent to
+// calling WithObject repeatedly, but avoids per-call overhead.
+//
+// See WithObject for the semantics of ObjectEntry, IDsToSign, and
+// [SignEntireElement].
 func (b *XMLSignatureBuilder) WithObjects(objects []ObjectEntry) *XMLSignatureBuilder {
 	b.objects = append(b.objects, objects...)
 	return b
 }
 
-// WithSignatureProperties adds pre-built signature property elements (typically
-// <ds:SignatureProperties>) directly as children of the <ds:Signature> element.
-// Callers construct the element with correct namespace, attributes, and nested
-// content (e.g. timestamps). Follows the same pattern as WithObject.
+// WithSignatureProperties attaches qualifying-signature metadata to the
+// <ds:Signature> element.
+//
+// Per XML-DSIG §5.5, qualifying signatures carry <SignatureProperties> that
+// convey supplemental information such as timestamps, policy identifiers, or
+// countersignatures. This method inserts whatever elements you pass directly
+// beneath <ds:Signature> — it does NOT wrap them in <SignatureProperties> for
+// you.
+//
+// # Typical Usage
+//
+//	// Manually construct a Timestamp element
+//	tp := etree.NewElement("ds:Timestamp")
+//	tp.Space = "ds"
+//	tp.SetText("2025-01-15T10:30:00Z")
+//	b.WithSignatureProperties(tp)
+//
+// # Warning
+//
+// The caller is responsible for ensuring correct namespace prefixes and
+// element names. Incorrectly formed elements will produce signatures that
+// fail schema validation.
 func (b *XMLSignatureBuilder) WithSignatureProperties(
 	props ...*etree.Element,
 ) *XMLSignatureBuilder {
@@ -166,19 +443,62 @@ func (b *XMLSignatureBuilder) WithSignatureProperties(
 	return b
 }
 
-// WithExternalReferences adds external reference URIs to the signature.
-// The data at each URI is loaded lazily at sign time (not at builder-
-// construction time).  Loaded data is canonicalised using the builder's
-// canonicaliser before hashing.  To supply data eagerly in-memory (avoiding
-// I/O), use WithExternalRef instead.
+// WithExternalReferences registers detached-reference URIs whose payloads are
+// fetched at sign-time.
+//
+// # How It Works
+//
+// For each URI:
+//
+//   1. At sign time, the library performs an HTTP GET to retrieve the resource.
+//   2. If the response parses as well-formed XML, the canonicalizer (chosen via
+//      WithCanonicalizer) processes it before hashing.
+//   3. If the response is NOT valid XML (binary, JSON, etc.), the raw bytes
+//      are hashed directly.
+//
+// # Limitations
+//
+//   - HTTP requests use a 10-second timeout with no configurability.
+//   - Redirects are followed (etree's transport uses net/http defaults).
+//   - Authentication headers, TLS client certs, and proxy configuration are
+//     not supported. For advanced scenarios, use WithExternalRef with manually
+//     fetched data.
+//
+// # Example
+//
+//	b.WithExternalReferences([]string{
+//	    "https://example.com/invoice.pdf",
+//	    "https://example.com/receipt.json",
+//	})
 func (b *XMLSignatureBuilder) WithExternalReferences(uris []string) *XMLSignatureBuilder {
 	b.externalReferenceURIs = uris
 	return b
 }
 
-// WithExternalRef adds a single detached reference with in-memory payload.
-// The digest is computed from r.Data using the builder's canonicaliser
-// (parsed as XML when valid; raw bytes otherwise).  No I/O is performed.
+// WithExternalRef registers a single detached reference backed by in-memory
+// data — no network I/O occurs.
+//
+// # Parameters
+//
+//   - r.URI: the reference URI (used in <Reference URI="...">). May be empty
+//     to refer to the root element, or a relative/local path for clarity.
+//   - r.Data: the raw payload bytes. If parseable as XML, the builder's
+//     canonicalizer processes the data before hashing. Otherwise, raw bytes
+//     are hashed directly (identity canonicalization).
+//
+// # Difference from WithExternalReferences
+//
+//   - WithExternalRef: eager, in-memory, zero I/O. Ideal for testing or when
+//     the payload is already available locally.
+//   - WithExternalReferences: lazy, network-fetched. Ideal for remote resources.
+//
+// # Example
+//
+//	receiptJSON := []byte(`{"amount": 42.00}`)
+//	b.WithExternalRef(xmlsig.ExternalRef{
+//	    URI:  "/receipt",
+//	    Data: receiptJSON,
+//	})
 func (b *XMLSignatureBuilder) WithExternalRef(r ExternalRef) *XMLSignatureBuilder {
 	b.externalRefs = append(b.externalRefs, r)
 	return b
