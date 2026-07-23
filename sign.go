@@ -140,8 +140,12 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		// /SignedInfo/Reference/Transforms
 		transforms := b.createNamespacedElement(referenceToAdd, spec.TransformsTag)
 
-		// if the current element to sign is the parent (that is supposed to receive signature as a child), add enveloped transform
-		if elementToReference == b.parent {
+		// Determine whether this is an enveloped signature (signing the parent element
+		// that will receive the Signature as a child). We need to apply the enveloped-
+		// signature transform semantics on BOTH signing and validation sides to keep the
+		// paths symmetric and robust.
+		enveloped := elementToReference == b.parent
+		if enveloped {
 			b.createNamespacedElement(transforms, spec.TransformTag).
 				CreateAttr(spec.AlgorithmAttr, spec.EnvelopedSignatureAlgorithmId.String())
 		}
@@ -154,6 +158,19 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 
 		// /SignedInfo/Reference/DigestValue
 		elementToDigest := elementToReference.Copy()
+
+		// Apply enveloped-signature transform: remove the Signature element from the
+		// copy before canonicalization and hashing. This mirrors what the validator
+		// does in validate.go:removeSignatureElement(), keeping signing and validation
+		// paths symmetric.
+		if enveloped {
+			for i, child := range elementToDigest.Child {
+				if elem, ok := child.(*etree.Element); ok && elem.Tag == spec.SignatureTag {
+					elementToDigest.RemoveChildAt(i)
+					break
+				}
+			}
+		}
 
 		if !b.canonicalizer.IsExclusive() {
 			// CollectAllNamespacesForNonExclusiveCanonicalizer returns a detached copy
