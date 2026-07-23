@@ -1,14 +1,3 @@
-package xmlsig
-
-import (
-	"encoding/base64"
-
-	"cyber.ee/agile/xmlsig/canonicalizers"
-	"cyber.ee/agile/xmlsig/crypto"
-	"cyber.ee/agile/xmlsig/spec"
-	"github.com/beevik/etree"
-)
-
 // Package xmlsig provides a fluent builder API for creating and validating
 // XML Digital Signatures (XML-DSIG) per the W3C specification.
 //
@@ -22,16 +11,43 @@ import (
 //   - Enveloping: the Signature wraps the signed data inside <Object> children.
 //   - Detached: the Signature references external resources by URI.
 //
-// # Quick Start
+// # Getting Started — Signing
 //
-//	// Build a signer (uses RSA/SHA-256 internally)
-//	dm := crypto.StandardDigestModule{}
-//	signerMod := crypto.NewStdXMLSignatureSignerModule(privKey, crypto.SHA256DigestAlgorithmId)
+//	// Prepare crypto materials
+//	dm := crypto.NewStdXMLDigestModule()
+//	signerMod, err := crypto.NewStdXMLSignatureSignerModule(privKey, crypto.SHA256)
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Build the signature structure
 //	b := xmlsig.NewXMLSignatureBuilder(dm).
-//		WithParent(myElement, []string{xmlsig.SignEntireElement}).
+//		WithParent(doc.Root(), []string{xmlsig.SignEntireElement}).
 //		WithCerts([][]byte{certDER}).
-//		WithKeyName("server-key")
-//	signedXML, err := b.Sign(signerMod)
+//		WithKeyName("invoice-server")
+//
+//	// Produce the signed XML
+//	signedEl, err := b.BuildSignature(signerMod)
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+// # Getting Started — Validation
+//
+//	// Prepare a trust store and validation modules
+//	certPool := []*x509.Certificate{trustedCert}
+//	vcm := crypto.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck()
+//	dm := crypto.NewStdXMLDigestModule()
+//	vc := xmlsig.NewDefaultValidationContext(certPool, vcm, dm)
+//
+//	// Load and validate
+//	doc := etree.NewDocument()
+//	doc.ReadFromFile("signed.xml")
+//	err = vc.Validate(doc.Root())
+//	if err != nil {
+//		log.Fatalf("validation failed: %v", err)
+//	}
+//	fmt.Println("signature verified successfully")
 //
 // # Key Concepts
 //
@@ -53,10 +69,25 @@ import (
 //   - External Reference: a reference to data outside the signed document (by URI
 //     or in-memory byte slice). Used for detached signatures.
 //
+// # Architecture
+//
+// The package splits concerns into four sub-packages:
+//
+//   - [canonicalizers] — C14N algorithms (1.0, 1.1, exclusive, with/without comments)
+//   - [crypto] — digest functions, RSA/ECDSA signers, X509 verifiers
+//   - [spec] — XML-DSIG constants, URI registry, XML schema structs
+//   - [etreeutils] — namespace helpers forked from russellhaering/goxmldsig
+//
+// Import these sub-packages only when you need fine-grained control (custom
+// canonicalizers, alternate hash functions, etc.). Most applications interact
+// exclusively with the top-level xmlsig types.
+//
 // # Thread Safety
 //
 // XMLSignatureBuilder is NOT thread-safe. Construct on one goroutine, sign on
 // another — but never share a builder instance across goroutines concurrently.
+//
+// ValidationContext is designed for reuse across goroutines after construction.
 //
 // # Specification Support
 //
@@ -64,6 +95,16 @@ import (
 // Partial: W3C REC-xmlsignature-v2.0-20130401 (DSIG R2)
 //
 // See the companion AUDIT.md for a detailed gap analysis versus the spec.
+package xmlsig
+
+import (
+	"encoding/base64"
+
+	"cyber.ee/agile/xmlsig/canonicalizers"
+	"cyber.ee/agile/xmlsig/crypto"
+	"cyber.ee/agile/xmlsig/spec"
+	"github.com/beevik/etree"
+)
 
 // SignEntireElement is a sentinel value for IDsToSign passed to WithParent
 // and WithObject, indicating that the entire parent/Object element should be
