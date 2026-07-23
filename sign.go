@@ -160,16 +160,10 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		elementToDigest := elementToReference.Copy()
 
 		// Apply enveloped-signature transform: remove the Signature element from the
-		// copy before canonicalization and hashing. This mirrors what the validator
-		// does in validate.go:removeSignatureElement(), keeping signing and validation
-		// paths symmetric.
+		// copy before canonicalization and hashing. Mirrors the validator path,
+		// keeping signing and validation symmetric.
 		if enveloped {
-			for i, child := range elementToDigest.Child {
-				if elem, ok := child.(*etree.Element); ok && elem.Tag == spec.SignatureTag {
-					elementToDigest.RemoveChildAt(i)
-					break
-				}
-			}
+			removeSignatureElement(elementToDigest)
 		}
 
 		if !b.canonicalizer.IsExclusive() {
@@ -221,51 +215,65 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 
 			if !b.canonicalizer.IsExclusive() {
 				// When using non-exclusive canonicalization, the canonical form
-				// of the element must declare all namespaces that are in scope at it's final
-				// enveloped location in the document. In order to do that, we're going to construct
-				// a series of cascading NSContexts to capture namespace declarations:
+				// of the element must declare all namespaces that are in scope at its final
+				// enveloped location in the document. We build a single namespace context
+				// by chaining SubContext calls down the actual attachment hierarchy:
+				// parent → Object → target element. This preserves every namespace
+				// declaration along the path, unlike the previous fragmented approach
+				// which lost intermediate scopes via shallow map merging.
 
-				// First get the context surrounding the element we are signing.
-				rootNSCtx, err := etreeutils.NSBuildParentContext(elementToReference)
-				if err != nil {
-					return nil, fmt.Errorf("error building context: %w", err)
-				}
+				var ctx etreeutils.NSContext
+				var err error
 
-				// Then capture any declarations on the element itself.
-				objectNSCtx, err := rootNSCtx.SubContext(elementToReference)
-				if err != nil {
-					return nil, fmt.Errorf("error building context: %w", err)
-				}
-
-				// add xmlns:ds namespace (because at this point, object is not a child of a signature so previous functions did not catch that)
-				objectNSCtx.Declare(b.Prefix, spec.XmlDSigNamespace)
-
-				// if parent is present, we need to also add namespaces from it, since Object will be child of Parent->Signature->Object
 				if b.parent != nil {
-					parentNSCtx, err := etreeutils.NSBuildParentContext(b.parent)
+					ctx, err = etreeutils.NSBuildParentContext(b.parent)
 					if err != nil {
-						return nil, fmt.Errorf("error building context: %w", err)
+						return nil, fmt.Errorf("building parent namespace context: %w", err)
 					}
 
-					// Also capture b.parent's own namespace attributes, not just its ancestors'.
-					// Without this, a root element's own xmlns declarations would be missing from the namespace context.
-					parentNSCtx, err = parentNSCtx.SubContext(b.parent)
+					// Walk down the attachment hierarchy, picking up namespace
+					// declarations at each level.
+					ctx, err = ctx.SubContext(b.parent)
 					if err != nil {
-						return nil, fmt.Errorf("error building context: %w", err)
+						return nil, fmt.Errorf("adding parent namespace context: %w", err)
 					}
-
-					for key, value := range parentNSCtx.Prefixes {
-						if _, ok := objectNSCtx.Prefixes[key]; !ok {
-							objectNSCtx.Prefixes[key] = value
-						}
-					}
+				} else {
+					ctx = etreeutils.DefaultNSContext
 				}
 
-				// Finally detatch the element in order to capture all of the namespace
-				// declarations in the scope we've constructed.
-				elementToDigest, err = etreeutils.NSDetatch(objectNSCtx, elementToReference)
+				ctx, err = ctx.SubContext(object)
 				if err != nil {
-					return nil, fmt.Errorf("error detatching element: %w", err)
+					return nil, fmt.Errorf("adding object namespace context: %w", err)
+				}
+
+				// Capture namespaces on any intermediate elements between Object
+				// and the target node (walking up from Object's direct child
+				// towards the target element). Skipping these would lose xmlns
+				// declarations and break Inclusive C14N compliance.
+				curr := elementToReference.Parent()
+				for curr != nil && curr != object {
+					ctx, err = ctx.SubContext(curr)
+					if err != nil {
+						return nil, fmt.Errorf("adding intermediate namespace context: %w", err)
+					}
+					curr = curr.Parent()
+				}
+
+				ctx, err = ctx.SubContext(elementToDigest)
+				if err != nil {
+					return nil, fmt.Errorf("adding element namespace context: %w", err)
+				}
+
+				// Ensure ds namespace is in scope (at this point the object is not
+				// yet a child of the signature element, so the ds prefix may not
+				// be present in any parent's declarations).
+				if _, exists := ctx.Prefixes[b.Prefix]; !exists {
+					ctx.Prefixes[b.Prefix] = spec.XmlDSigNamespace
+				}
+
+				elementToDigest, err = etreeutils.NSDetatch(ctx, elementToDigest)
+				if err != nil {
+					return nil, fmt.Errorf("detaching element for canonicalization: %w", err)
 				}
 			}
 
