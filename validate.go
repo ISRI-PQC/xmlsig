@@ -631,10 +631,15 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 		return nil, fmt.Errorf("error finding signature: %w", err)
 	}
 
-	if idAttr == "" && sig == nil {
-		// If no signature references the top level element, use the last signature
-		// as it could be partially signed document.
-		sig = lsig
+	if sig == nil && lsig != nil {
+		// Accept the signature if:
+		//  1. The root has no Id (can't be targeted by a reference URI), or
+		//  2. The root IS the Signature itself — enveloping signatures where
+		//     references target <Object> children inside the Signature, not the
+		//     Signature element itself.
+		if idAttr == "" || lsig.UnderlyingElement() == root {
+			sig = lsig
+		}
 	}
 
 	if sig == nil {
