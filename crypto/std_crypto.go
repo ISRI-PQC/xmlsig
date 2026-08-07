@@ -60,7 +60,7 @@ var _ XMLSignatureSignerModule = (*standardCryptoSignerModule)(nil)
 
 func NewStdXMLSignatureSignerModule(signer crypto.Signer, hashAlgo crypto.Hash) (XMLSignatureSignerModule, error) {
 	if signer == nil {
-		return nil, errors.New("signer cannot be nil")
+		return nil, fmt.Errorf("xmldsig: signer is nil")
 	}
 	return &standardCryptoSignerModule{signer, hashAlgo}, nil
 }
@@ -100,7 +100,7 @@ func (m standardCryptoSignerModule) GetXMLSignatureAlgorithmID() (algoId spec.XM
 		}
 	}
 
-	return "", errors.New("xmldsig: signature algorithm is currently not supported for XML signing, implement it in xmldsig/crypto.go")
+	return "", fmt.Errorf("xmldsig: signature algorithm %T is not supported for XML signing, implement it in xmldsig/crypto.go", m.signer)
 }
 
 func (m standardCryptoSignerModule) SignSignedInfo(signedInfo []byte) (sig []byte, err error) {
@@ -133,7 +133,7 @@ func (m standardCryptoVerifierModuleWithNoRevocationCheck) ValidateCertificate(c
 	now := time.Now()
 
 	if now.Before(x509cert.NotBefore) || now.After(x509cert.NotAfter) {
-		return errors.New("cert is not valid at this time")
+		return fmt.Errorf("xmldsig: certificate validity period has expired or has not yet started")
 	}
 
 	return nil

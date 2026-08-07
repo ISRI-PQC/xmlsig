@@ -92,11 +92,11 @@ func NewDefaultValidationContext(trustedCerts [][]byte, vm c.XMLSignatureVerifie
 // Returns validated
 func (ctx *ValidationContext) Validate(el *etree.Element) error {
 	if ctx.verifier == nil {
-		return errors.New("signature verifier is nil")
+		return fmt.Errorf("xmldsig: signature verifier is nil")
 	}
 
 	if ctx.digester == nil {
-		return errors.New("digest module is nil")
+		return fmt.Errorf("xmldsig: digest module is nil")
 	}
 
 	// Make a copy of the element to avoid mutating the one we were passed.
@@ -282,7 +282,7 @@ func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMet
 			return err
 		}
 		if signedInfo == nil {
-			return errors.New("missing SignedInfo")
+			return fmt.Errorf("xmldsig: missing SignedInfo element")
 		}
 		// Determine canonicalization algorithm from SignedInfo
 		c14nMethod := signedInfo.FindElement("./ds:CanonicalizationMethod")
@@ -389,32 +389,6 @@ references_loop:
 			elContainingSig, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(elContainingSig, elContainingSig)
 		}
 
-		// if alg := canonicalizer.Algorithm(); alg == spec.CanonicalXML11AlgorithmId || alg == spec.CanonicalXML11WithCommentsAlgorithmId {
-		// 	// When using xml-c14n11 (ie, non-exclusive canonicalization) the canonical form
-		// 	// of the element must declare all namespaces that are in scope at it's final
-		// 	// enveloped location in the document. In order to do that, we're going to construct
-		// 	// a series of cascading NSContexts to capture namespace declarations:
-
-		// 	// First get the context surrounding the element we are signing.
-		// 	rootNSCtx, err := etreeutils.NSBuildParentContext(elContainingSig)
-		// 	if err != nil {
-		// 		return nil, fmt.Errorf("error building parent context: %w", err)
-		// 	}
-
-		// 	// Then capture any declarations on the element itself.
-		// 	digestNSCtx, err := rootNSCtx.SubContext(elContainingSig)
-		// 	if err != nil {
-		// 		return nil, fmt.Errorf("error capturing element context: %w", err)
-		// 	}
-
-		// 	// Finally dettach the element in order to capture all of the namespace
-		// 	// declarations in the scope we've constructed.
-		// 	elContainingSig, err = etreeutils.NSDetatch(digestNSCtx, elContainingSig.Copy())
-		// 	if err != nil {
-		// 		return nil, fmt.Errorf("error detatching element: %w", err)
-		// 	}
-		// }
-
 		digestAlgorithm := ref.DigestAlgo.Algorithm
 
 		// Digest the transformed XML and compare it to the 'DigestValue' from the 'SignedInfo'
@@ -434,7 +408,7 @@ references_loop:
 	}
 
 	if sig.SignatureValue == nil {
-		return errors.New("missing signature value")
+		return fmt.Errorf("xmldsig: missing SignatureValue element")
 	}
 
 	// Decode the 'SignatureValue' so we can compare against it
@@ -553,7 +527,7 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 				}
 
 				if c14NMethod == nil {
-					return errors.New("missing CanonicalizationMethod on Signature")
+					return fmt.Errorf("xmldsig: missing CanonicalizationMethod on Signature element")
 				}
 
 				c14NAlgorithm := c14NMethod.SelectAttrValue(spec.AlgorithmAttr, "")
@@ -575,7 +549,7 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 		}
 
 		if !found {
-			return errors.New("missing SignedInfo")
+			return fmt.Errorf("xmldsig: missing SignedInfo element")
 		}
 
 		// Unmarshal the signature into a structured Signature type
@@ -679,7 +653,7 @@ func (ctx *ValidationContext) processKeyInfo(sig *spec.Signature) (trustedCert [
 	// No KeyInfo present. Fall back to the trusted certificate store.
 	switch n := len(ctx.TrustedCertificates); n {
 	case 0:
-		return nil, errors.New("signature contains no KeyInfo with X509Data and no trusted certificates")
+		return nil, fmt.Errorf("xmldsig: KeyInfo has no X509Data and trusted certificate store is empty")
 	case 1:
 		// Implicit trust: exactly one cert in the store is assumed valid.
 		return ctx.TrustedCertificates[0], nil
@@ -697,7 +671,7 @@ func (ctx *ValidationContext) pinAndValidate(candidate []byte) ([]byte, error) {
 		}
 	}
 	if rootIdx == -1 {
-		return nil, errors.New("xmldsig: certificate not found in trusted store")
+		return nil, fmt.Errorf("xmldsig: certificate not found in trusted store")
 	}
 	trustedCert := ctx.TrustedCertificates[rootIdx]
 	if err := ctx.verifier.ValidateCertificate(trustedCert); err != nil {
@@ -710,12 +684,12 @@ func (ctx *ValidationContext) pinAndValidate(candidate []byte) ([]byte, error) {
 func (ctx *ValidationContext) extractFirstX509Cert(ki *spec.KeyInfo) ([]byte, error) {
 	certs := ki.GetX509Certificates()
 	if len(certs) == 0 || certs[0].Data == "" {
-		return nil, errors.New("xmldsig: missing X509Certificate within KeyInfo")
+		return nil, fmt.Errorf("xmldsig: no X509Certificate found within KeyInfo/X509Data")
 	}
 	data, err := base64.StdEncoding.DecodeString(
 		whiteSpace.ReplaceAllString(certs[0].Data, ""))
 	if err != nil {
-		return nil, errors.New("xmldsig: failed to parse certificate")
+		return nil, fmt.Errorf("xmldsig: failed to parse X509 certificate (invalid base64 encoding)")
 	}
 	return data, nil
 }

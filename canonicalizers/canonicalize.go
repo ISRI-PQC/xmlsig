@@ -278,10 +278,18 @@ func CanonicalizeSignedInfo(signedInfo *etree.Element, alg spec.XMLCanonicalizat
 		return CanonicalSerialize(prepped)
 
 	case spec.CanonicalXML10AlgorithmId, spec.CanonicalXML10WithCommentsAlgorithmId:
-		// Inclusive C14N 1.0: just prep + serialize.
+		// Inclusive C14N 1.0: detach into namespace context to include ancestor
+		// ns declarations, then prep + serialize.  This mirrors the signing path
+		// which enriches SignedInfo via CollectAllNamespacesForNonExclusiveCanonicalizer
+		// before canonicalizing — without the detachment the validator misses
+		// the ds: xmlns:ds declaration inherited from the Signature parent.
+		detached, err := etreeutils.NSDetatch(nsCtx, signedInfo)
+		if err != nil {
+			return nil, err
+		}
 		comments := alg == spec.CanonicalXML10WithCommentsAlgorithmId
 		scope := make(map[string]struct{})
-		prepped := canonicalPrep(signedInfo, scope, true, comments)
+		prepped := canonicalPrep(detached, scope, true, comments)
 		return CanonicalSerialize(prepped)
 
 	default:

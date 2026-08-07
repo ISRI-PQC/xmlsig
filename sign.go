@@ -2,7 +2,6 @@ package xmlsig
 
 import (
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,11 +34,11 @@ func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule)
 
 	if len(b.parentElementIDsToSign) == 0 && len(b.objects) == 0 &&
 		len(b.externalReferenceURIs) == 0 && len(b.externalRefs) == 0 {
-		return nil, errors.New("xmldsig: no elements to sign")
+		return nil, fmt.Errorf("xmldsig: no elements or objects to sign — call WithParent, WithObject, or WithExternalRef")
 	}
 
 	if len(b.parentElementIDsToSign) != 0 && b.parent == nil {
-		return nil, errors.New("xmldsig: parent element missing")
+		return nil, fmt.Errorf("xmldsig: parent element is nil — call WithParent before signing")
 	}
 
 	// make sure parentElementsToSign are not mising
@@ -621,7 +620,7 @@ func (b *XMLSignatureBuilder) prepareObjects() error {
 		IDsToSign := objEntry.IDsToSign
 
 		if e == nil {
-			return errors.New("xmldsig: all objects to sign must be non-nil")
+			return fmt.Errorf("xmldsig: all objects to sign must be non-nil")
 		}
 
 		// copy the element so we don't modify the externally supplied *etree.Element
