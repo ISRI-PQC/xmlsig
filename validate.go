@@ -18,6 +18,7 @@ import (
 )
 
 var whiteSpace = regexp.MustCompile(`\s+`)
+
 // decodeFragment strips the leading '#' from a URI reference and URL-decodes
 // the remainder per RFC 3986 §2.1 (using PathUnescape, not QueryUnescape,
 // so '+' remains literal – correct for fragment identifiers).
@@ -37,7 +38,6 @@ func decodeFragment(uri string) (string, error) {
 func escapeXPathString(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
-
 
 var (
 	// ErrMissingSignature indicates that no enveloped signature was found referencing
@@ -365,8 +365,8 @@ references_loop:
 			case '/':
 				rawPath = ref.URI
 			case '#':
-			escaped := escapeXPathString(frag)
-			rawPath = "//*[@" + ctx.IdAttribute + "='" + escaped + "']"
+				escaped := escapeXPathString(frag)
+				rawPath = "//*[@" + ctx.IdAttribute + "='" + escaped + "']"
 			}
 			path, err := etree.CompilePath(rawPath)
 			if err != nil {
