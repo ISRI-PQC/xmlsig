@@ -64,7 +64,7 @@ type SignatureValue struct {
 type KeyInfo struct {
 	XMLName         xml.Name         `xml:"http://www.w3.org/2000/09/xmldsig# KeyInfo"`
 	KeyName         *KeyName         `xml:"KeyName"`
-	KeyValue        *KeyValue         `xml:"KeyValue"`
+	KeyValue        *KeyValue        `xml:"KeyValue"`
 	RetrievalMethod *RetrievalMethod `xml:"RetrievalMethod"`
 	X509Data        *X509Data        `xml:"X509Data"`
 	PGPData         *PGPData         `xml:"PGPData"`
@@ -101,8 +101,8 @@ type KeyValue struct {
 // Per http://www.w3.org/TR/2002/REC-xmlenc-core-20020416/#rsa-key-type
 type RSAPublicKey struct {
 	XMLName  xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# RSAPublicKey"`
-	Modulus  string   `xml:"Modulus"`   // base64-encoded modulus
-	Exponent string   `xml:"Exponent"`  // base64-encoded exponent
+	Modulus  string   `xml:"Modulus"`  // base64-encoded modulus
+	Exponent string   `xml:"Exponent"` // base64-encoded exponent
 }
 
 // RetrievalMethod points to external key material.
@@ -181,17 +181,17 @@ type Manifest struct {
 
 // Signature element. See https://www.w3.org/TR/xmldsig-core/#sec-Signature
 type Signature struct {
-	XMLName              xml.Name        `xml:"http://www.w3.org/2000/09/xmldsig# Signature"`
-	SignedInfo           *SignedInfo     `xml:"SignedInfo"`
-	SignatureValue       *SignatureValue `xml:"SignatureValue"`
-	KeyInfo              *KeyInfo        `xml:"KeyInfo"`
-	Objects              []Object        `xml:"Object"`
-	ID                   string          `xml:"Id"`
-	el                   *etree.Element
+	XMLName        xml.Name        `xml:"http://www.w3.org/2000/09/xmldsig# Signature"`
+	SignedInfo     *SignedInfo     `xml:"SignedInfo"`
+	SignatureValue *SignatureValue `xml:"SignatureValue"`
+	KeyInfo        *KeyInfo        `xml:"KeyInfo"`
+	Objects        []Object        `xml:"Object"`
+	ID             string          `xml:"Id"`
+	el             *etree.Element
 	// canonicalSignedInfo is the C14N-compliant byte representation of SignedInfo,
 	// computed during findSignature. Used by verifySignedInfo to avoid duplicating
 	// the canonicalization logic.
-	canonicalSignedInfo  []byte
+	canonicalSignedInfo []byte
 }
 
 // SetCanonicalSignedInfo stores the canonicalized SignedInfo bytes.

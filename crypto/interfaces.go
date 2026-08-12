@@ -4,8 +4,8 @@ import "cyber.ee/agile/xmlsig/spec"
 
 // === KEY INTERFACES TO IMPLEMENT ===
 
-type XMLDigestModule interface{
-    GetDigestFunc(digestAlgoId spec.XMLDigestAlgorithmID) func(input []byte) ([]byte, error)
+type XMLDigestModule interface {
+	GetDigestFunc(digestAlgoId spec.XMLDigestAlgorithmID) func(input []byte) ([]byte, error)
 }
 
 type XMLSignatureSignerModule interface {

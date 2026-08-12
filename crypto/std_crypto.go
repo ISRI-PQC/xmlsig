@@ -21,33 +21,33 @@ var (
 )
 
 // === Implementation of XMLDigestModule using Go's standard crypto library ===
-type standardDigestModule struct {}
+type standardDigestModule struct{}
 
 var _ XMLDigestModule = (*standardDigestModule)(nil)
 
 func NewStdXMLDigestModule() XMLDigestModule {
-    return &standardDigestModule{}
+	return &standardDigestModule{}
 }
 
 func (s standardDigestModule) GetDigestFunc(digestAlgoId spec.XMLDigestAlgorithmID) func(input []byte) ([]byte, error) {
-    m := map[spec.XMLDigestAlgorithmID]crypto.Hash{
-    	spec.SHA1DigestAlgorithmId:   crypto.SHA1,
-    	spec.SHA224DigestAlgorithmId: crypto.SHA224,
-    	spec.SHA256DigestAlgorithmId: crypto.SHA256,
-    	spec.SHA384DigestAlgorithmId: crypto.SHA384,
-    	spec.SHA512DigestAlgorithmId: crypto.SHA512,
-    }
+	m := map[spec.XMLDigestAlgorithmID]crypto.Hash{
+		spec.SHA1DigestAlgorithmId:   crypto.SHA1,
+		spec.SHA224DigestAlgorithmId: crypto.SHA224,
+		spec.SHA256DigestAlgorithmId: crypto.SHA256,
+		spec.SHA384DigestAlgorithmId: crypto.SHA384,
+		spec.SHA512DigestAlgorithmId: crypto.SHA512,
+	}
 
-    return func(input []byte) ([]byte, error){
-        h, ok := m[digestAlgoId]
-        if !ok {
-            return nil, ErrUnsupportedDigestAlgorithm
-        }
+	return func(input []byte) ([]byte, error) {
+		h, ok := m[digestAlgoId]
+		if !ok {
+			return nil, ErrUnsupportedDigestAlgorithm
+		}
 
-        hh := h.New()
-        hh.Write(input)
-        return hh.Sum(nil), nil
-    }
+		hh := h.New()
+		hh.Write(input)
+		return hh.Sum(nil), nil
+	}
 }
 
 // === Implementation of XMLSignatureSignerModule using Go's standard crypto library ===
@@ -66,7 +66,7 @@ func NewStdXMLSignatureSignerModule(signer crypto.Signer, hashAlgo crypto.Hash) 
 }
 
 func (m standardCryptoSignerModule) GetDigest(input []byte) []byte {
-    if m.hashAlgo != 0 {
+	if m.hashAlgo != 0 {
 		h := m.hashAlgo.New()
 		h.Write(input)
 		return h.Sum(nil)

@@ -34,7 +34,7 @@ func decodeFragment(uri string) (string, error) {
 }
 
 // escapeXPathString makes a raw string safe inside an XPath string literal
-// delimited by single quotes (replaces ' -> '').
+// delimited by single quotes (replaces ' -> ”).
 func escapeXPathString(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
@@ -114,6 +114,7 @@ func (ctx *ValidationContext) Validate(el *etree.Element) error {
 
 	return ctx.validateSignature(el, sig, cert)
 }
+
 // Transform returns a new element equivalent to the passed root el, but with
 // the set of transformations described by the ref applied.
 func (ctx *ValidationContext) transform(

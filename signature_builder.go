@@ -93,8 +93,6 @@
 //
 // Primary: W3C REC-xmlsignature-20020212 (DSIG v1.1)
 // Partial: W3C REC-xmlsignature-v2.0-20130401 (DSIG R2)
-//
-// See the companion AUDIT.md for a detailed gap analysis versus the spec.
 package xmlsig
 
 import (
@@ -164,7 +162,7 @@ type ExternalRef struct {
 //     WithUnsignedSignatureProperties(...)
 //     7b. (Optional) Append SIGNED qualifying sig properties (QSCD/EIDAS):
 //     WithSignedSignatureProperties(...)
-//  8. Serialize + sign: buildXML() -> Sign()
+//  8. Serialize + sign: BuildSignature()
 //
 // # Method Interaction Rules
 //

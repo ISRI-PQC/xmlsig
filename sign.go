@@ -474,7 +474,6 @@ func (b *XMLSignatureBuilder) applyPrefixesToExternalRef(ref *etree.Element) {
 	}
 }
 
-
 func (b *XMLSignatureBuilder) canonicalizeAndDigestElement(el *etree.Element) ([]byte, error) {
 	data, err := b.canonicalizer.Canonicalize(el)
 	if err != nil {
