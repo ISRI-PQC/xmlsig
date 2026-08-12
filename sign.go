@@ -223,18 +223,37 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 	// /SignedInfo/SignatureMethod
 	b.createNamespacedElement(signedInfo, spec.SignatureMethodTag).CreateAttr(spec.AlgorithmAttr, algoId.String())
 
-	// /SignedInfo/Reference
+	// Parent element references
+	if err := b.constructParentReferences(signedInfo); err != nil {
+		return nil, err
+	}
+
+	// Object references
+	if err := b.constructObjectReferences(signedInfo); err != nil {
+		return nil, err
+	}
+
+	// External references (URL-based and in-memory)
+	if err := b.constructExternalReferences(signedInfo); err != nil {
+		return nil, err
+	}
+
+	return signedInfo, nil
+}
+
+// constructParentReferences adds <Reference> elements for the parent element
+// and its identified descendants.
+func (b *XMLSignatureBuilder) constructParentReferences(signedInfo *etree.Element) error {
 	for _, currentID := range b.parentElementIDsToSign {
 		var elementToReference *etree.Element
 
-		// /SignedInfo/Reference
 		referenceToAdd := b.createNamespacedElement(signedInfo, spec.ReferenceTag)
 
 		if !isEntireElement(currentID) {
 			referenceToAdd.CreateAttr(spec.URIAttr, "#"+currentID)
 			elementToReference = b.parent.FindElement(fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, currentID))
 			if elementToReference == nil {
-				return nil, fmt.Errorf("xmldsig: parent element not found: %s: %w", currentID, ErrParentElementNotFound)
+				return fmt.Errorf("xmldsig: parent element not found: %s: %w", currentID, ErrParentElementNotFound)
 			}
 		} else {
 			referenceToAdd.CreateAttr(spec.URIAttr, "")
@@ -244,10 +263,6 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		// /SignedInfo/Reference/Transforms
 		transforms := b.createNamespacedElement(referenceToAdd, spec.TransformsTag)
 
-		// Determine whether this is an enveloped signature (signing the parent element
-		// that will receive the Signature as a child). We need to apply the enveloped-
-		// signature transform semantics on BOTH signing and validation sides to keep the
-		// paths symmetric and robust.
 		enveloped := elementToReference == b.parent
 		if enveloped {
 			b.createNamespacedElement(transforms, spec.TransformTag).
@@ -260,37 +275,20 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 		b.createNamespacedElement(referenceToAdd, spec.DigestMethodTag).
 			CreateAttr(spec.AlgorithmAttr, b.digestMethod.String())
 
-		// /SignedInfo/Reference/DigestValue
-		elementToDigest := elementToReference.Copy()
-
-		// Apply enveloped-signature transform: remove the Signature element from the
-		// copy before canonicalization and hashing. Mirrors the validator path,
-		// keeping signing and validation symmetric.
-		if enveloped {
-			removeSignatureElement(elementToDigest)
-		}
-
-		if !b.canonicalizer.IsExclusive() {
-			// CollectAllNamespacesForNonExclusiveCanonicalizer returns a detached copy
-			// of the target element enriched with all in-scope namespace declarations.
-			var err error
-			elementToDigest, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(
-				elementToReference, elementToDigest,
-			)
-			if err != nil {
-				return nil, fmt.Errorf("error collecting namespaces: %w", err)
-			}
-		}
-
-		digest, err := b.canonicalizeAndDigestElement(elementToDigest)
+		// Compute digest (handles enveloped transform + namespace enrichment)
+		digest, err := b.digestElementReference(elementToReference, enveloped)
 		if err != nil {
-			return nil, fmt.Errorf("error digesting element: %w", err)
+			return err
 		}
 		b.createNamespacedElement(referenceToAdd, spec.DigestValueTag).
 			SetText(base64.StdEncoding.EncodeToString(digest))
 	}
+	return nil
+}
 
-	// handle Objects
+// constructObjectReferences adds <Reference> elements for each ObjectEntry
+// and its identified descendants.
+func (b *XMLSignatureBuilder) constructObjectReferences(signedInfo *etree.Element) error {
 	for _, objEntry := range b.objects {
 		object := objEntry.Element
 		IDs := objEntry.IDsToSign
@@ -298,7 +296,7 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 
 			elementToReference := object.FindElement(fmt.Sprintf(".//[@%s='%s']", b.IdAttribute, currentID))
 			if elementToReference == nil {
-				return nil, fmt.Errorf("xmldsig: object element not found: %s: %w", currentID, ErrObjectElementNotFound)
+				return fmt.Errorf("xmldsig: object element not found: %s: %w", currentID, ErrObjectElementNotFound)
 			}
 
 			referenceToAdd := b.createNamespacedElement(signedInfo, spec.ReferenceTag)
@@ -306,7 +304,6 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 
 			// /SignedInfo/Reference/Transforms
 			transforms := b.createNamespacedElement(referenceToAdd, spec.TransformsTag)
-
 			b.createNamespacedElement(transforms, spec.TransformTag).
 				CreateAttr(spec.AlgorithmAttr, string(b.canonicalizer.Algorithm()))
 
@@ -314,130 +311,169 @@ func (b *XMLSignatureBuilder) constructSignedInfo(algoId spec.XMLSignatureAlgori
 			b.createNamespacedElement(referenceToAdd, spec.DigestMethodTag).
 				CreateAttr(spec.AlgorithmAttr, b.digestMethod.String())
 
-			// /SignedInfo/Reference/DigestValue
-			elementToDigest := elementToReference.Copy()
-
-			if !b.canonicalizer.IsExclusive() {
-				// When using non-exclusive canonicalization, the canonical form
-				// of the element must declare all namespaces that are in scope at its final
-				// enveloped location in the document. We build a single namespace context
-				// by chaining SubContext calls down the actual attachment hierarchy:
-				// parent → Object → target element. This preserves every namespace
-				// declaration along the path, unlike the previous fragmented approach
-				// which lost intermediate scopes via shallow map merging.
-
-				var ctx etreeutils.NSContext
-				var err error
-
-				if b.parent != nil {
-					ctx, err = etreeutils.NSBuildParentContext(b.parent)
-					if err != nil {
-						return nil, fmt.Errorf("building parent namespace context: %w", err)
-					}
-
-					// Walk down the attachment hierarchy, picking up namespace
-					// declarations at each level.
-					ctx, err = ctx.SubContext(b.parent)
-					if err != nil {
-						return nil, fmt.Errorf("adding parent namespace context: %w", err)
-					}
-				} else {
-					ctx = etreeutils.DefaultNSContext
-				}
-
-				ctx, err = ctx.SubContext(object)
-				if err != nil {
-					return nil, fmt.Errorf("adding object namespace context: %w", err)
-				}
-
-				// Capture namespaces on any intermediate elements between Object
-				// and the target node (walking up from Object's direct child
-				// towards the target element). Skipping these would lose xmlns
-				// declarations and break Inclusive C14N compliance.
-				curr := elementToReference.Parent()
-				for curr != nil && curr != object {
-					ctx, err = ctx.SubContext(curr)
-					if err != nil {
-						return nil, fmt.Errorf("adding intermediate namespace context: %w", err)
-					}
-					curr = curr.Parent()
-				}
-
-				ctx, err = ctx.SubContext(elementToDigest)
-				if err != nil {
-					return nil, fmt.Errorf("adding element namespace context: %w", err)
-				}
-
-				// Ensure ds namespace is in scope (at this point the object is not
-				// yet a child of the signature element, so the ds prefix may not
-				// be present in any parent's declarations).
-				if _, exists := ctx.Prefixes[b.Prefix]; !exists {
-					ctx.Prefixes[b.Prefix] = spec.XmlDSigNamespace
-				}
-
-				elementToDigest, err = etreeutils.NSDetatch(ctx, elementToDigest)
-				if err != nil {
-					return nil, fmt.Errorf("detaching element for canonicalization: %w", err)
-				}
-			}
-
-			digest, err := b.canonicalizeAndDigestElement(elementToDigest)
+			// Compute digest (handles namespace context for Object-scoped references)
+			digest, err := b.digestObjectReference(objEntry, elementToReference)
 			if err != nil {
-				return nil, fmt.Errorf("error digesting element: %w", err)
+				return err
 			}
 
 			b.createNamespacedElement(referenceToAdd, spec.DigestValueTag).
 				SetText(base64.StdEncoding.EncodeToString(digest))
 		}
 	}
+	return nil
+}
 
-	// handle external references (URL-based)
+// constructExternalReferences adds <Reference> elements for all external
+// references (URL-based and in-memory payloads).
+func (b *XMLSignatureBuilder) constructExternalReferences(signedInfo *etree.Element) error {
+	// URL-based external references
 	for _, uri := range b.externalReferenceURIs {
 		ref, err := b.buildExternalReference(uri, nil)
 		if err != nil {
-			return nil, fmt.Errorf("error build external reference %s: %w", uri, err)
+			return fmt.Errorf("error build external reference %s: %w", uri, err)
 		}
 
-		// set `ds:` prefixes
-		if digestMethod := ref.FindElement(spec.DigestMethodTag); digestMethod != nil {
-			digestMethod.Space = b.Prefix
-		}
-		if digestValue := ref.FindElement(spec.DigestValueTag); digestValue != nil {
-			digestValue.Space = b.Prefix
-		}
-
-		if transform := ref.FindElement(spec.TransformsTag); transform != nil {
-			transform.Space = b.Prefix
-			transforms := transform.FindElements(spec.TransformTag)
-			for _, transform := range transforms {
-				transform.Space = b.Prefix
-			}
-		}
-
+		b.applyPrefixesToExternalRef(ref)
 		ref.Space = b.Prefix
 		signedInfo.AddChild(ref)
 	}
 
-	// handle external references (in-memory)
+	// In-memory external references
 	for _, er := range b.externalRefs {
 		ref, err := b.buildExternalReference(er.URI, er.Data)
 		if err != nil {
-			return nil, fmt.Errorf("error building external reference %q: %w", er.URI, err)
+			return fmt.Errorf("error building external reference %q: %w", er.URI, err)
 		}
 
-		if digestMethod := ref.FindElement(spec.DigestMethodTag); digestMethod != nil {
-			digestMethod.Space = b.Prefix
-		}
-		if digestValue := ref.FindElement(spec.DigestValueTag); digestValue != nil {
-			digestValue.Space = b.Prefix
-		}
-
+		b.applyPrefixesToExternalRef(ref)
 		ref.Space = b.Prefix
 		signedInfo.AddChild(ref)
 	}
-
-	return signedInfo, nil
+	return nil
 }
+
+// digestElementReference canonicalizes and hashes a parent element reference,
+// applying enveloped-signature transform and namespace enrichment as needed.
+func (b *XMLSignatureBuilder) digestElementReference(
+	elementToReference *etree.Element, enveloped bool,
+) ([]byte, error) {
+	elementToDigest := elementToReference.Copy()
+
+	// Remove the Signature element before canonicalization and hashing.
+	// Mirrors the validator path, keeping signing and validation symmetric.
+	if enveloped {
+		removeSignatureElement(elementToDigest)
+	}
+
+	if !b.canonicalizer.IsExclusive() {
+		// CollectAllNamespacesForNonExclusiveCanonicalizer returns a detached copy
+		// of the target element enriched with all in-scope namespace declarations.
+		var err error
+		elementToDigest, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(
+			elementToReference, elementToDigest,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("error collecting namespaces: %w", err)
+		}
+	}
+
+	return b.canonicalizeAndDigestElement(elementToDigest)
+}
+
+// digestObjectReference canonicalizes and hashes an element referenced from an Object,
+// building a full namespace context along the attachment hierarchy.
+func (b *XMLSignatureBuilder) digestObjectReference(
+	entry ObjectEntry, elementToReference *etree.Element,
+) ([]byte, error) {
+	object := entry.Element
+	elementToDigest := elementToReference.Copy()
+
+	if !b.canonicalizer.IsExclusive() {
+		// When using non-exclusive canonicalization, the canonical form
+		// of the element must declare all namespaces that are in scope at its final
+		// enveloped location in the document. We build a single namespace context
+		// by chaining SubContext calls down the actual attachment hierarchy:
+		// parent → Object → target element. This preserves every namespace
+		// declaration along the path, unlike the previous fragmented approach
+		// which lost intermediate scopes via shallow map merging.
+
+		var ctx etreeutils.NSContext
+		var err error
+
+		if b.parent != nil {
+			ctx, err = etreeutils.NSBuildParentContext(b.parent)
+			if err != nil {
+				return nil, fmt.Errorf("building parent namespace context: %w", err)
+			}
+
+			// Walk down the attachment hierarchy, picking up namespace
+			// declarations at each level.
+			ctx, err = ctx.SubContext(b.parent)
+			if err != nil {
+				return nil, fmt.Errorf("adding parent namespace context: %w", err)
+			}
+		} else {
+			ctx = etreeutils.DefaultNSContext
+		}
+
+		ctx, err = ctx.SubContext(object)
+		if err != nil {
+			return nil, fmt.Errorf("adding object namespace context: %w", err)
+		}
+
+		// Capture namespaces on any intermediate elements between Object
+		// and the target node (walking up from Object's direct child
+		// towards the target element). Skipping these would lose xmlns
+		// declarations and break Inclusive C14N compliance.
+		curr := elementToReference.Parent()
+		for curr != nil && curr != object {
+			ctx, err = ctx.SubContext(curr)
+			if err != nil {
+				return nil, fmt.Errorf("adding intermediate namespace context: %w", err)
+			}
+			curr = curr.Parent()
+		}
+
+		ctx, err = ctx.SubContext(elementToDigest)
+		if err != nil {
+			return nil, fmt.Errorf("adding element namespace context: %w", err)
+		}
+
+		// Ensure ds namespace is in scope (at this point the object is not
+		// yet a child of the signature element, so the ds prefix may not
+		// be present in any parent's declarations).
+		if _, exists := ctx.Prefixes[b.Prefix]; !exists {
+			ctx.Prefixes[b.Prefix] = spec.XmlDSigNamespace
+		}
+
+		elementToDigest, err = etreeutils.NSDetatch(ctx, elementToDigest)
+		if err != nil {
+			return nil, fmt.Errorf("detaching element for canonicalization: %w", err)
+		}
+	}
+
+	return b.canonicalizeAndDigestElement(elementToDigest)
+}
+
+// applyPrefixesToExternalRef sets the ds: namespace prefix on all sub-elements
+// of an external reference element.
+func (b *XMLSignatureBuilder) applyPrefixesToExternalRef(ref *etree.Element) {
+	if digestMethod := ref.FindElement(spec.DigestMethodTag); digestMethod != nil {
+		digestMethod.Space = b.Prefix
+	}
+	if digestValue := ref.FindElement(spec.DigestValueTag); digestValue != nil {
+		digestValue.Space = b.Prefix
+	}
+	if transform := ref.FindElement(spec.TransformsTag); transform != nil {
+		transform.Space = b.Prefix
+		transforms := transform.FindElements(spec.TransformTag)
+		for _, t := range transforms {
+			t.Space = b.Prefix
+		}
+	}
+}
+
 
 func (b *XMLSignatureBuilder) canonicalizeAndDigestElement(el *etree.Element) ([]byte, error) {
 	data, err := b.canonicalizer.Canonicalize(el)
