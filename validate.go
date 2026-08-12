@@ -114,63 +114,27 @@ func (ctx *ValidationContext) Validate(el *etree.Element) error {
 
 	return ctx.validateSignature(el, sig, cert)
 }
-
 // Transform returns a new element equivalent to the passed root el, but with
 // the set of transformations described by the ref applied.
-//
-// The functionality of transform is currently very limited and purpose-specific.
 func (ctx *ValidationContext) transform(
 	el *etree.Element,
-	ref *spec.Reference) (canonicalizers.Canonicalizer, error) {
-	transforms := ref.Transforms.Transforms
+	ref *spec.Reference,
+) (canonicalizers.Canonicalizer, error) {
+	c, err := canonicalizers.BuildCanonicalizerFromTransforms(ref.Transforms.Transforms)
+	if err != nil {
+		return nil, fmt.Errorf("xmldsig: %w", err)
+	}
 
-	var canonicalizer canonicalizers.Canonicalizer
-
-	for _, transform := range transforms {
-		algo := transform.Algorithm
-
-		switch spec.XMLCanonicalizationAlgorithmID(algo) {
-		case spec.EnvelopedSignatureAlgorithmId:
+	// Handle enveloped-signature transform: remove the Signature element from
+	// the element tree before the returned canonicalizer processes it.
+	for _, t := range ref.Transforms.Transforms {
+		if spec.XMLCanonicalizationAlgorithmID(t.Algorithm) == spec.EnvelopedSignatureAlgorithmId {
 			removeSignatureElement(el)
-
-		case spec.CanonicalXML10ExclusiveAlgorithmId:
-			var prefixList string
-			if transform.InclusiveNamespaces != nil {
-				prefixList = transform.InclusiveNamespaces.PrefixList
-			}
-
-			canonicalizer = canonicalizers.MakeC14N10ExclusiveCanonicalizerWithPrefixList(prefixList)
-
-		case spec.CanonicalXML10ExclusiveWithCommentsAlgorithmId:
-			var prefixList string
-			if transform.InclusiveNamespaces != nil {
-				prefixList = transform.InclusiveNamespaces.PrefixList
-			}
-
-			canonicalizer = canonicalizers.MakeC14N10ExclusiveWithCommentsCanonicalizerWithPrefixList(prefixList)
-
-		case spec.CanonicalXML11AlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N11Canonicalizer()
-
-		case spec.CanonicalXML11WithCommentsAlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N11WithCommentsCanonicalizer()
-
-		case spec.CanonicalXML10AlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N10Canonicalizer()
-
-		case spec.CanonicalXML10WithCommentsAlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N10WithCommentsCanonicalizer()
-
-		default:
-			return nil, fmt.Errorf("xmldsig: unknown transform algorithm %q: %w", algo, ErrUnknownTransform)
+			break
 		}
 	}
 
-	if canonicalizer == nil {
-		canonicalizer = canonicalizers.MakeNullCanonicalizer()
-	}
-
-	return canonicalizer, nil
+	return c, nil
 }
 
 func (ctx *ValidationContext) digestElement(el *etree.Element, digestAlgorithmId string, canonicalizer canonicalizers.Canonicalizer) ([]byte, error) {
@@ -193,7 +157,7 @@ func (ctx *ValidationContext) digestResolvedElement(
 	if err := doc.ReadFromBytes(raw); err == nil {
 		elem := doc.Root()
 		if elem != nil {
-			canonicalizer, err := ctx.applyTransformChain(elem, transforms)
+			canonicalizer, err := canonicalizers.BuildCanonicalizerFromTransforms(transforms)
 			if err != nil {
 				return nil, err
 			}
@@ -206,63 +170,6 @@ func (ctx *ValidationContext) digestResolvedElement(
 	}
 	// Fall back to identity canonicalisation (raw bytes).
 	return ctx.digester.GetDigestFunc(spec.XMLDigestAlgorithmID(digestAlgorithmId))(raw)
-}
-
-// applyTransformChain executes the transform chain for a reference, returning
-// the resulting canonicalizer. Unlike transform(), it skips enveloped-signature
-// removal (not applicable to isolated payloads) and handles InclusiveNamespaces
-// parameters correctly.
-func (ctx *ValidationContext) applyTransformChain(
-	el *etree.Element,
-	transforms []spec.Transform,
-) (canonicalizers.Canonicalizer, error) {
-	var canonicalizer canonicalizers.Canonicalizer
-
-	for _, transform := range transforms {
-		algo := spec.XMLCanonicalizationAlgorithmID(transform.Algorithm)
-
-		switch algo {
-		case spec.EnvelopedSignatureAlgorithmId:
-			// Skip — enveloped-signature transform is irrelevant for
-			// isolated external payloads (no signature element to remove).
-			continue
-
-		case spec.CanonicalXML10ExclusiveAlgorithmId:
-			prefixList := ""
-			if transform.InclusiveNamespaces != nil {
-				prefixList = transform.InclusiveNamespaces.PrefixList
-			}
-			canonicalizer = canonicalizers.MakeC14N10ExclusiveCanonicalizerWithPrefixList(prefixList)
-
-		case spec.CanonicalXML10ExclusiveWithCommentsAlgorithmId:
-			prefixList := ""
-			if transform.InclusiveNamespaces != nil {
-				prefixList = transform.InclusiveNamespaces.PrefixList
-			}
-			canonicalizer = canonicalizers.MakeC14N10ExclusiveWithCommentsCanonicalizerWithPrefixList(prefixList)
-
-		case spec.CanonicalXML11AlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N11Canonicalizer()
-
-		case spec.CanonicalXML11WithCommentsAlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N11WithCommentsCanonicalizer()
-
-		case spec.CanonicalXML10AlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N10Canonicalizer()
-
-		case spec.CanonicalXML10WithCommentsAlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N10WithCommentsCanonicalizer()
-
-		default:
-			return nil, fmt.Errorf("xmldsig: unknown transform algorithm %q: %w", transform.Algorithm, ErrUnknownTransform)
-		}
-	}
-
-	if canonicalizer == nil {
-		canonicalizer = canonicalizers.MakeNullCanonicalizer()
-	}
-
-	return canonicalizer, nil
 }
 
 func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMethodId string, cert []byte, decodedSignature []byte) error {

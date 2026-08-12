@@ -597,56 +597,13 @@ func (b *XMLSignatureBuilder) computeReferenceDigest(ref *spec.Reference, data [
 
 // applyTransformChain executes the transform chain for a reference, returning
 // the resulting canonicalizer. Handles InclusiveNamespaces parameters correctly.
+// buildCanonicalizerFromTransforms delegates to the shared canonicalizer builder.
+// Kept as a method for API stability on XMLSignatureBuilder.
 func (b *XMLSignatureBuilder) applyTransformChain(
-	el *etree.Element,
+	_ *etree.Element,
 	transforms []spec.Transform,
 ) (canonicalizers.Canonicalizer, error) {
-	var canonicalizer canonicalizers.Canonicalizer
-
-	for _, transform := range transforms {
-		algo := spec.XMLCanonicalizationAlgorithmID(transform.Algorithm)
-
-		switch algo {
-		case spec.EnvelopedSignatureAlgorithmId:
-			// Irrelevant for isolated external payloads.
-			continue
-
-		case spec.CanonicalXML10ExclusiveAlgorithmId:
-			prefixList := ""
-			if transform.InclusiveNamespaces != nil {
-				prefixList = transform.InclusiveNamespaces.PrefixList
-			}
-			canonicalizer = canonicalizers.MakeC14N10ExclusiveCanonicalizerWithPrefixList(prefixList)
-
-		case spec.CanonicalXML10ExclusiveWithCommentsAlgorithmId:
-			prefixList := ""
-			if transform.InclusiveNamespaces != nil {
-				prefixList = transform.InclusiveNamespaces.PrefixList
-			}
-			canonicalizer = canonicalizers.MakeC14N10ExclusiveWithCommentsCanonicalizerWithPrefixList(prefixList)
-
-		case spec.CanonicalXML11AlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N11Canonicalizer()
-
-		case spec.CanonicalXML11WithCommentsAlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N11WithCommentsCanonicalizer()
-
-		case spec.CanonicalXML10AlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N10Canonicalizer()
-
-		case spec.CanonicalXML10WithCommentsAlgorithmId:
-			canonicalizer = canonicalizers.MakeC14N10WithCommentsCanonicalizer()
-
-		default:
-			return nil, fmt.Errorf("xmldsig: unknown transform algorithm %q: %w", transform.Algorithm, ErrUnknownTransform)
-		}
-	}
-
-	if canonicalizer == nil {
-		canonicalizer = canonicalizers.MakeNullCanonicalizer()
-	}
-
-	return canonicalizer, nil
+	return canonicalizers.BuildCanonicalizerFromTransforms(transforms)
 }
 
 func (b *XMLSignatureBuilder) prepareObjects() error {
