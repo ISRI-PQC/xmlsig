@@ -226,11 +226,21 @@ func sanitizeNullBytes(el *etree.Element) {
 			c.Data = strings.ReplaceAll(c.Data, "\x00", " ")
 		case *etree.Comment:
 			c.Data = strings.ReplaceAll(c.Data, "\x00", " ")
+		case *etree.Element:
+			// Sanitize tag name and namespace prefix to prevent null-byte
+			// injection in element identifiers (e.g. "\x00Data" vs "Data").
+			c.Tag = strings.ReplaceAll(c.Tag, "\x00", " ")
+			c.Space = strings.ReplaceAll(c.Space, "\x00", " ")
+			sanitizeNullBytes(c) // recurse into children
 		}
 	}
 	// Strip null bytes from attribute values
 	for i := range el.Attr {
 		el.Attr[i].Value = strings.ReplaceAll(el.Attr[i].Value, "\x00", " ")
+	}
+	// Strip null bytes from attribute namespace prefixes
+	for i := range el.Attr {
+		el.Attr[i].Space = strings.ReplaceAll(el.Attr[i].Space, "\x00", " ")
 	}
 }
 
