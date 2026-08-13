@@ -40,8 +40,8 @@ func main() {
     certBytes, _ := x509.CreateCertificate(rand.Reader, &template, &template, &sk.PublicKey, sk)
 
     // 2. Prepare crypto modules
-    dm := crypto.NewStdXMLDigestModule()
-    signerMod, _ := crypto.NewStdXMLSignatureSignerModule(sk, crypto.SHA256)
+    dm := crypto.NewDefaultXMLDigestModule()
+    signerMod, _ := crypto.NewDefaultXMLSignatureSignerModule(sk, crypto.SHA256)
 
     // 3. Load the document to sign
     doc := etree.NewDocument()
@@ -76,8 +76,8 @@ doc.ReadFromString(signedXML)
 // Prepare validation context
 vc := xmlsig.NewDefaultValidationContext(
     [][]byte{certBytes}, // trusted certificates
-    crypto.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(),
-    crypto.NewStdXMLDigestModule(),
+    crypto.NewDefaultXMLSignatureVerifierModule(),
+    crypto.NewDefaultXMLDigestModule(),
 )
 
 err := vc.Validate(doc.Root())

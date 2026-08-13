@@ -19,3 +19,8 @@ type XMLSignatureVerifierModule interface {
 }
 
 // ===
+
+// === DEFAULT MODULE (for test) ===
+var NewDefaultXMLDigestModule = NewStdXMLDigestModule
+var NewDefaultXMLSignatureSignerModule = NewStdXMLSignatureSignerModule
+var NewDefaultXMLSignatureVerifierModule = NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck
