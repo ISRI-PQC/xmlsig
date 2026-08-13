@@ -40,8 +40,8 @@ func main() {
     certBytes, _ := x509.CreateCertificate(rand.Reader, &template, &template, &sk.PublicKey, sk)
 
     // 2. Prepare crypto modules
-    dm := crypto.NewDefaultXMLDigestModule()
-    signerMod, _ := crypto.NewDefaultXMLSignatureSignerModule(sk, crypto.SHA256)
+    dm := crypto.NewStdXMLDigestModule()
+    signerMod, _ := crypto.NewStdXMLSignatureSignerModule(sk, crypto.SHA256)
 
     // 3. Load the document to sign
     doc := etree.NewDocument()
@@ -76,8 +76,8 @@ doc.ReadFromString(signedXML)
 // Prepare validation context
 vc := xmlsig.NewDefaultValidationContext(
     [][]byte{certBytes}, // trusted certificates
-    crypto.NewDefaultXMLSignatureVerifierModule(),
-    crypto.NewDefaultXMLDigestModule(),
+    crypto.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(),
+    crypto.NewStdXMLDigestModule(),
 )
 
 err := vc.Validate(doc.Root())
@@ -141,49 +141,49 @@ builder.
 
 ### Signing
 
-| Method | Purpose |
-|--------|---------|
-| `NewXMLSignatureBuilder(dm)` | Create builder with digest module |
-| `WithIdAttribute(name)` | Custom ID attribute name (default: `"Id"`) |
-| `WithPrefix(prefix)` | DS namespace prefix (default: `"ds"`) |
-| `WithSignatureId(id)` | Explicit `<ds:Signature Id="...">` value |
-| `WithCanonicalizer(c)` | C14N algorithm (default: C14N 1.1) |
-| `WithDigestMethod(algo)` | Hash for reference digests (default: SHA-256) |
-| `WithParent(elem, ids)` | Enveloped reference target |
-| `WithObject(elem, ids)` | Enveloping `<Object>` entry |
-| `WithObjects(entries)` | Multiple enveloping entries |
-| `WithExternalRef(ref)` | Detached in-memory reference |
-| `WithExternalReferences(uris)` | Detached URL/file references |
-| `WithCerts(ders)` | Add X.509 certificates to KeyInfo |
-| `WithKeyName(name)` | Add `<ds:KeyName>` to KeyInfo |
-| `WithKeyInfo(el)` | Replace entire KeyInfo subtree |
-| `WithUnsignedSignatureProperties(props)` | Add unsigned qualifying properties |
-| `WithSignedSignatureProperties(props)` | Add signed qualifying properties (EIDAS/QSCD) |
-| `BuildSignature(signerMod)` | Serialize + sign, returns `<ds:Signature>` element |
+| Method                                   | Purpose                                            |
+| ---------------------------------------- | -------------------------------------------------- |
+| `NewXMLSignatureBuilder(dm)`             | Create builder with digest module                  |
+| `WithIdAttribute(name)`                  | Custom ID attribute name (default: `"Id"`)         |
+| `WithPrefix(prefix)`                     | DS namespace prefix (default: `"ds"`)              |
+| `WithSignatureId(id)`                    | Explicit `<ds:Signature Id="...">` value           |
+| `WithCanonicalizer(c)`                   | C14N algorithm (default: C14N 1.1)                 |
+| `WithDigestMethod(algo)`                 | Hash for reference digests (default: SHA-256)      |
+| `WithParent(elem, ids)`                  | Enveloped reference target                         |
+| `WithObject(elem, ids)`                  | Enveloping `<Object>` entry                        |
+| `WithObjects(entries)`                   | Multiple enveloping entries                        |
+| `WithExternalRef(ref)`                   | Detached in-memory reference                       |
+| `WithExternalReferences(uris)`           | Detached URL/file references                       |
+| `WithCerts(ders)`                        | Add X.509 certificates to KeyInfo                  |
+| `WithKeyName(name)`                      | Add `<ds:KeyName>` to KeyInfo                      |
+| `WithKeyInfo(el)`                        | Replace entire KeyInfo subtree                     |
+| `WithUnsignedSignatureProperties(props)` | Add unsigned qualifying properties                 |
+| `WithSignedSignatureProperties(props)`   | Add signed qualifying properties (EIDAS/QSCD)      |
+| `BuildSignature(signerMod)`              | Serialize + sign, returns `<ds:Signature>` element |
 
 ### Validation
 
-| Method | Purpose |
-|--------|---------|
-| `NewDefaultValidationContext(certs, vm, dm)` | Create validation context |
-| `WithIdAttribute(name)` | Custom ID attribute name |
-| `ResolveExternalRef(fn)` | Resolver for detached references |
-| `Validate(el)` | Verify enveloped signature on element |
+| Method                                       | Purpose                               |
+| -------------------------------------------- | ------------------------------------- |
+| `NewDefaultValidationContext(certs, vm, dm)` | Create validation context             |
+| `WithIdAttribute(name)`                      | Custom ID attribute name              |
+| `ResolveExternalRef(fn)`                     | Resolver for detached references      |
+| `Validate(el)`                               | Verify enveloped signature on element |
 
 ### Constants
 
-| Constant | Meaning |
-|----------|---------|
+| Constant            | Meaning                                           |
+| ------------------- | ------------------------------------------------- |
 | `SignEntireElement` | Sentinel: sign the entire element (default: `""`) |
 
 ## Supported Algorithms
 
-| Category | Algorithms |
-|----------|-----------|
+| Category             | Algorithms                                                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | **Canonicalization** | C14N 1.0, C14N 1.0 (with comments), C14N 1.1, C14N 1.1 (with comments), exclusive C14N 1.0, exclusive C14N 1.0 (with comments) |
-| **Signature** | RSA-SHA256/384/512, ECDSA-SHA256/384/512, ML-DSA-44/65/87 (URIs registered; implementations may need custom modules) |
-| **Digest** | SHA-256, SHA-384, SHA-512, SHA-224 |
-| **Transforms** | Enveloped-signature, exclusive C14N (with optional InclusiveNamespaces) |
+| **Signature**        | RSA-SHA256/384/512, ECDSA-SHA256/384/512, ML-DSA-44/65/87 (URIs registered; implementations may need custom modules)           |
+| **Digest**           | SHA-256, SHA-384, SHA-512, SHA-224                                                                                             |
+| **Transforms**       | Enveloped-signature, exclusive C14N (with optional InclusiveNamespaces)                                                        |
 
 SHA-1 is rejected by default for signature hash algorithms.
 
@@ -207,8 +207,8 @@ top-level `xmlsig` package.
 
 ## Dependencies
 
-| Dependency | Purpose |
-|------------|---------|
-| `github.com/beevik/etree` | XML DOM manipulation |
-| `github.com/lafriks/go-xmldsig/v2` | Test cross-validation (indirect) |
+| Dependency                            | Purpose                          |
+| ------------------------------------- | -------------------------------- |
+| `github.com/beevik/etree`             | XML DOM manipulation             |
+| `github.com/lafriks/go-xmldsig/v2`    | Test cross-validation (indirect) |
 | `github.com/russellhaering/goxmldsig` | Test cross-validation (indirect) |

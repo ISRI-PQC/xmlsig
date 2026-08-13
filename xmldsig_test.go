@@ -47,10 +47,10 @@ func createSignatureBuilder(t *testing.T) (*xmlsig.XMLSignatureBuilder, c.XMLSig
 		t.Fatalf("Failed to create certificate: %v", err)
 	}
 
-	b := xmlsig.NewXMLSignatureBuilder(c.NewDefaultXMLDigestModule())
+	b := xmlsig.NewXMLSignatureBuilder(c.NewStdXMLDigestModule())
 	b.WithCerts([][]byte{certBytes})
 
-	module, err := c.NewDefaultXMLSignatureSignerModule(sk, crypto.SHA256)
+	module, err := c.NewStdXMLSignatureSignerModule(sk, crypto.SHA256)
 	if err != nil {
 		t.Fatalf("Failed to create signer module: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestSign_EnvelopedSignature(t *testing.T) {
 			}
 
 			// Validate the signature
-			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 			if err := vc.Validate(validationDoc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
@@ -348,7 +348,7 @@ func TestSign_EnvelopingSignature(t *testing.T) {
 			}
 
 			// Validate the signature
-			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 			if err := vc.Validate(validationDoc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
@@ -457,8 +457,8 @@ func TestSign_DetachedSignature(t *testing.T) {
 			}
 			vc := xmlsig.NewDefaultValidationContext(
 				[][]byte{certBytes},
-				c.NewDefaultXMLSignatureVerifierModule(),
-				c.NewDefaultXMLDigestModule(),
+				c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(),
+				c.NewStdXMLDigestModule(),
 			)
 			vc.ResolveExternalRef = func(uri string) ([]byte, error) {
 				if data, ok := payloadMap[uri]; ok {
@@ -549,7 +549,7 @@ func TestSign_MixedSignature(t *testing.T) {
 	}
 
 	// Validate the signature with a resolver for the external reference.
-	vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	vc.ResolveExternalRef = func(uri string) ([]byte, error) {
 		if uri == "http://example.com/external.xml" {
 			return extPayload, nil
@@ -618,7 +618,7 @@ func TestSign_NamespaceHandling(t *testing.T) {
 			}
 
 			// Validate the signature
-			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+			vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 			if err := vc.Validate(doc.Root()); err != nil {
 				t.Fatalf("Failed to validate signature: %v", err)
 			}
@@ -661,7 +661,7 @@ func TestSign_SpecialCases(t *testing.T) {
 		}
 
 		// Validate the signature
-		vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+		vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 		if err := vc.Validate(doc.Root()); err != nil {
 			t.Fatalf("Failed to validate signature: %v", err)
 		}
@@ -731,7 +731,7 @@ func TestSign_PerformanceWithLargeDocuments(t *testing.T) {
 	}
 
 	// Validate the signature
-	vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certBytes}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	if err := vc.Validate(doc.Root()); err != nil {
 		t.Fatalf("Failed to validate signature: %v", err)
 	}
@@ -801,7 +801,7 @@ func TestKeyInfo_VerificationRequiresX509Data(t *testing.T) {
 
 	// Even with a single trusted cert, validation must reject because
 	// KeyInfo contains no X509Data to extract a certificate from.
-	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	err = ctx.Validate(doc.Root())
 	if err == nil {
 		t.Fatal("expected validation to fail for KeyName-only KeyInfo")
@@ -836,7 +836,7 @@ func TestKeyInfo_AbsentKeyInfoWithSingleCert(t *testing.T) {
 	}
 
 	// Validation with single trusted cert should succeed.
-	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	err = ctx.Validate(doc.Root())
 	if err != nil {
 		t.Fatalf("expected validation to succeed with absent KeyInfo + single cert: %v", err)
@@ -867,7 +867,7 @@ func TestKeyInfo_AbsentKeyInfoWithMultipleCerts(t *testing.T) {
 	}
 
 	// Two trusted certs -- should fail.
-	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER, certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER, certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	err = ctx.Validate(doc.Root())
 	if err == nil {
 		t.Fatal("expected validation to fail with absent KeyInfo + multiple certs")
@@ -911,7 +911,7 @@ func TestKeyInfo_X509DataStillWorks(t *testing.T) {
 	}
 
 	// Full roundtrip validation must succeed.
-	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	err = ctx.Validate(doc.Root())
 	if err != nil {
 		t.Fatalf("validation failed: %v", err)
@@ -947,7 +947,7 @@ func TestKeyInfo_KeyNamePlusX509Data(t *testing.T) {
 	}
 
 	// Validation succeeds using X509Data.
-	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	ctx := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	err = ctx.Validate(doc.Root())
 	if err != nil {
 		t.Fatalf("validation failed: %v", err)
@@ -1008,7 +1008,7 @@ func TestSign_SignatureProperties(t *testing.T) {
 	if err := valDoc.ReadFromString(xmlOut); err != nil {
 		t.Fatalf("Failed to re-parse: %v", err)
 	}
-	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	if err := vc.Validate(valDoc.Root()); err != nil {
 		t.Fatalf("validation failed: %v", err)
 	}
@@ -1057,7 +1057,7 @@ func TestSign_MultipleSignatureProperties(t *testing.T) {
 	xmlOut, _ := doc.WriteToString()
 	valDoc := etree.NewDocument()
 	valDoc.ReadFromString(xmlOut)
-	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	if err := vc.Validate(valDoc.Root()); err != nil {
 		t.Fatalf("validation failed: %v", err)
 	}
@@ -1090,7 +1090,7 @@ func TestValidateShape_ForeignNamespaceRejected(t *testing.T) {
 		t.Fatalf("failed to parse tampered XML: %v", err)
 	}
 
-	vc := xmlsig.NewDefaultValidationContext(nil, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	vc := xmlsig.NewDefaultValidationContext(nil, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	err := vc.Validate(doc.Root())
 	if err == nil {
 		t.Fatal("expected validation to reject Signature with foreign-namespace SignedInfo")
@@ -1126,7 +1126,7 @@ func TestValidateShape_DefaultNamespaceWorks(t *testing.T) {
 		t.Fatalf("failed to re-parse: %v", err)
 	}
 
-	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	if err := vc.Validate(valDoc.Root()); err != nil {
 		t.Fatalf("validation failed: %v", err)
 	}
@@ -1206,7 +1206,7 @@ func TestSign_SignedSignatureProperties(t *testing.T) {
 	if err := valDoc.ReadFromString(xmlOut); err != nil {
 		t.Fatalf("Re-parse failed: %v", err)
 	}
-	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	if err := vc.Validate(valDoc.Root()); err != nil {
 		t.Fatalf("Round-trip validation FAILED — the SignedProperties reference is not properly bound: %v", err)
 	}
@@ -1256,7 +1256,7 @@ func TestSign_SignedSignatureProperties_AutoGeneratedSigId(t *testing.T) {
 	xmlOut, _ := doc.WriteToString()
 	valDoc := etree.NewDocument()
 	valDoc.ReadFromString(xmlOut)
-	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	if err := vc.Validate(valDoc.Root()); err != nil {
 		t.Fatalf("round-trip validation failed with auto-generated ID: %v", err)
 	}
@@ -1326,7 +1326,7 @@ func TestSign_SignedSignatureProperties_C14N10(t *testing.T) {
 	if err := valDoc.ReadFromString(xmlOut); err != nil {
 		t.Fatalf("Re-parse failed: %v", err)
 	}
-	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	if err := vc.Validate(valDoc.Root()); err != nil {
 		t.Fatalf("C14N 1.0 round-trip validation FAILED — SignedProperties digest mismatch: %v", err)
 	}
@@ -1370,7 +1370,7 @@ func TestSign_C14N10_NoSignedProperties(t *testing.T) {
 	if err := valDoc.ReadFromString(xmlOut); err != nil {
 		t.Fatalf("Re-parse failed: %v", err)
 	}
-	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewDefaultXMLSignatureVerifierModule(), c.NewDefaultXMLDigestModule())
+	vc := xmlsig.NewDefaultValidationContext([][]byte{certDER}, c.NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck(), c.NewStdXMLDigestModule())
 	if err := vc.Validate(valDoc.Root()); err != nil {
 		t.Fatalf("C14N 1.0 round-trip validation FAILED: %v", err)
 	}

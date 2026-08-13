@@ -26,8 +26,8 @@ func isEntireElement(id string) bool {
 }
 
 // Returns the signature element. If parent was set, it will have the signature appended to it in memory.
-func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule) (*etree.Element, error) {
-	xmlSignatureAlgorithmID, err := cm.GetXMLSignatureAlgorithmID()
+func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSignerModule) (*etree.Element, error) {
+	xmlSignatureAlgorithmID, err := signerModule.GetXMLSignatureAlgorithmID()
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +185,7 @@ func (b *XMLSignatureBuilder) BuildSignature(cm crypto.XMLSignatureSignerModule)
 		return nil, fmt.Errorf("xmldsig: failed to canonicalize signed info: %w", err)
 	}
 
-	rawSignature, err := cm.SignSignedInfo(canonicalSignedInfoToSign)
+	rawSignature, err := signerModule.SignSignedInfo(canonicalSignedInfoToSign)
 	if err != nil {
 		return nil, fmt.Errorf("xmldsig: failed to sign signature: %w", err)
 	}

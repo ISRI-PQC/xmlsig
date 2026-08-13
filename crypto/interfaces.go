@@ -1,6 +1,8 @@
 package crypto
 
-import "cyber.ee/agile/xmlsig/spec"
+import (
+	"cyber.ee/agile/xmlsig/spec"
+)
 
 // === KEY INTERFACES TO IMPLEMENT ===
 
@@ -19,8 +21,3 @@ type XMLSignatureVerifierModule interface {
 }
 
 // ===
-
-// === DEFAULT MODULE (for test) ===
-var NewDefaultXMLDigestModule = NewStdXMLDigestModule
-var NewDefaultXMLSignatureSignerModule = NewStdXMLSignatureSignerModule
-var NewDefaultXMLSignatureVerifierModule = NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck
