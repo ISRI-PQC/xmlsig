@@ -5,6 +5,20 @@ Fluent XML Digital Signature (XML-DSIG) library for Go.
 Creates and validates enveloped, enveloping, and detached signatures per
 W3C REC-xmlsignature-20020212 (DSIG v1.1) with partial DSIG R2 support.
 
+## Security Notice
+
+This library has not been audited for security vulnerabilities. It should
+not be used blindly in production: review the code, validate its behavior
+against your threat model, and test with your own use cases before relying
+on it for production signing or validation.
+
+## Acknowledgements
+
+This project is based in large part on [goxmldsig](https://github.com/russellhaering/goxmldsig)
+by Russell Haering — a pure Go implementation of XML Digital Signatures, licensed
+under Apache-2.0. Much of the code in this repo derives from that project, and
+`etreeutils` is a fork of its namespace/tree helpers.
+
 ## Quick Start
 
 ### Signing
@@ -212,3 +226,7 @@ top-level `xmlsig` package.
 | `github.com/beevik/etree`             | XML DOM manipulation             |
 | `github.com/lafriks/go-xmldsig/v2`    | Test cross-validation (indirect) |
 | `github.com/russellhaering/goxmldsig` | Test cross-validation (indirect) |
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

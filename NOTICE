@@ -1,0 +1,8 @@
+xmlsig
+Copyright 2026 Petr Muzikant
+
+This project contains code derived from the following open-source projects:
+
+  * goxmldsig by Russell Haering
+    https://github.com/russellhaering/goxmldsig
+    Licensed under the Apache License, Version 2.0
