@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/asn1"
 	"errors"
 	"fmt"
+	"math/big"
 	"time"
 
 	"github.com/isri-pqc/xmlsig/spec"
@@ -51,6 +53,16 @@ func (s standardDigestModule) GetDigestFunc(digestAlgoId spec.XMLDigestAlgorithm
 }
 
 // === Implementation of XMLSignatureSignerModule using Go's standard crypto library ===
+
+// ECDSA signature values are emitted as the fixed-width octet
+// concatenation r||s (I2OSP per RFC 3447, l = the size of the curve's
+// base-point order in bytes), as mandated for the XML-DSig
+// ds:SignatureValue element by W3C XML Signature 1.1, section 6.4.3
+// (ECDSA), and by RFC 4050, section 3.3 (ECDSA Signatures; the IEEE
+// 1363 E3.1 concatenation). Spec-conformant verifiers re-encode r||s
+// to the ASN.1 form before the platform ECDSA check — the standard
+// verifier module does the same. RSA signature values are PKCS#1 v1.5.
+
 type standardCryptoSignerModule struct {
 	signer   crypto.Signer
 	hashAlgo crypto.Hash
@@ -62,7 +74,7 @@ func NewStdXMLSignatureSignerModule(signer crypto.Signer, hashAlgo crypto.Hash) 
 	if signer == nil {
 		return nil, fmt.Errorf("xmldsig: signer is nil")
 	}
-	return &standardCryptoSignerModule{signer, hashAlgo}, nil
+	return &standardCryptoSignerModule{signer: signer, hashAlgo: hashAlgo}, nil
 }
 
 func (m standardCryptoSignerModule) GetDigest(input []byte) []byte {
@@ -103,8 +115,43 @@ func (m standardCryptoSignerModule) GetXMLSignatureAlgorithmID() (algoId spec.XM
 	return "", fmt.Errorf("xmldsig: signature algorithm %T is not supported for XML signing, implement it in xmldsig/crypto.go", m.signer)
 }
 
+// SignSignedInfo signs the canonicalized SignedInfo bytes. ECDSA
+// signature values use the spec-mandated raw r||s encoding (see the
+// section above); other key types sign through crypto.SignMessage
+// (RSA is PKCS#1 v1.5).
 func (m standardCryptoSignerModule) SignSignedInfo(signedInfo []byte) (sig []byte, err error) {
+	if ecdsaKey, ok := m.signer.(*ecdsa.PrivateKey); ok {
+		digest, err := m.digest(signedInfo)
+		if err != nil {
+			return nil, err
+		}
+		der, err := ecdsa.SignASN1(rand.Reader, ecdsaKey, digest)
+		if err != nil {
+			return nil, fmt.Errorf("xmldsig: ECDSA signature: %w", err)
+		}
+		var rs struct{ R, S *big.Int }
+		if _, err := asn1.Unmarshal(der, &rs); err != nil {
+			return nil, fmt.Errorf("xmldsig: ECDSA signature ASN.1 decode: %w", err)
+		}
+		n := (ecdsaKey.Curve.Params().BitSize + 7) / 8
+		out := make([]byte, 2*n)
+		rs.R.FillBytes(out[:n])
+		rs.S.FillBytes(out[n:])
+		return out, nil
+	}
 	return crypto.SignMessage(m.signer, rand.Reader, signedInfo, m.hashAlgo)
+}
+
+// digest hashes input with the module's hash (or returns it unchanged
+// when the module was configured with hashAlgo 0, matching
+// crypto.SignMessage semantics).
+func (m standardCryptoSignerModule) digest(input []byte) ([]byte, error) {
+	if m.hashAlgo == 0 {
+		return input, nil
+	}
+	h := m.hashAlgo.New()
+	h.Write(input)
+	return h.Sum(nil), nil
 }
 
 // ===
@@ -139,10 +186,11 @@ func (m standardCryptoVerifierModuleWithNoRevocationCheck) ValidateCertificate(c
 	return nil
 }
 
-// verifySignedInfo verifies an RSA-PKCS#1 v1.5 signature.
+// verifySignedInfo verifies the SignatureValue over signedInfo.
 // When PubKey is set (raw RSA public key from inline KeyValue), it verifies
 // directly against the key. Otherwise it derives the public key from the
-// DER-encoded certificate.
+// DER-encoded certificate. ECDSA signature values are the fixed-width
+// r||s form (see the signer section); RSA is PKCS#1 v1.5.
 func (m standardCryptoVerifierModuleWithNoRevocationCheck) VerifySignedInfo(
 	signedInfo, certOrPubKey, sig []byte, algoId spec.XMLSignatureAlgorithmID,
 ) error {
@@ -200,6 +248,31 @@ func (m standardCryptoVerifierModuleWithNoRevocationCheck) VerifySignedInfo(
 	x509cert, err := x509.ParseCertificate(certOrPubKey)
 	if err != nil {
 		return fmt.Errorf("error parsing certificate: %w", err)
+	}
+
+	// ECDSA signature values are the fixed-width r||s concatenation
+	// (W3C XML Signature 1.1 section 6.4.3 / RFC 4050 section 3.3):
+	// re-encode to the ASN.1 form the standard library expects and
+	// verify. Non-ECDSA certificates take the standard path below.
+	if ecdsaPub, ok := x509cert.PublicKey.(*ecdsa.PublicKey); ok {
+		n := (ecdsaPub.Curve.Params().BitSize + 7) / 8
+		if len(sig) != 2*n {
+			return fmt.Errorf("xmldsig: ECDSA signature value has length %d, want %d (raw r||s, I2OSP fixed width)", len(sig), 2*n)
+		}
+		rs := struct{ R, S *big.Int }{
+			R: new(big.Int).SetBytes(sig[:n]),
+			S: new(big.Int).SetBytes(sig[n:]),
+		}
+		der, err := asn1.Marshal(rs)
+		if err != nil {
+			return fmt.Errorf("xmldsig: ECDSA signature value ASN.1 encode: %w", err)
+		}
+		h := hash.New()
+		h.Write(signedInfo)
+		if !ecdsa.VerifyASN1(ecdsaPub, h.Sum(nil), der) {
+			return fmt.Errorf("xmldsig: the signer certificate does not verify the signed data (ECDSA)")
+		}
+		return nil
 	}
 
 	err = x509cert.CheckSignature(certAlgo, signedInfo, sig)
