@@ -1,6 +1,6 @@
 # xmlsig
 
-Fluent XML Digital Signature (XML-DSIG) library for Go.
+Fluent, crypto-agile XML Digital Signature (XML-DSIG) library for Go.
 
 Creates and validates enveloped, enveloping, and detached signatures per
 W3C REC-xmlsignature-20020212 (DSIG v1.1) with partial DSIG R2 support.
@@ -200,6 +200,61 @@ builder.
 | **Transforms**       | Enveloped-signature, exclusive C14N (with optional InclusiveNamespaces)                                                        |
 
 SHA-1 is rejected by default for signature hash algorithms.
+
+## Crypto Agility
+
+Algorithms are decoupled from the library behind three small interfaces in the
+`xmlsig/crypto` package:
+
+| Interface                    | Role                                                                              |
+| ---------------------------- | --------------------------------------------------------------------------------- |
+| `XMLDigestModule`            | Resolves a `DigestMethod` URI to a hash function                                  |
+| `XMLSignatureSignerModule`   | Supplies the `SignatureMethod` URI and signs the canonicalized `SignedInfo`       |
+| `XMLSignatureVerifierModule` | Validates certificates and verifies signatures, given the URI declared in the doc |
+
+### Standard modules
+
+The `xmlsig/crypto` package ships implementations backed by Go's stdlib `crypto`:
+
+- `NewStdXMLDigestModule()` — SHA-1/224/256/384/512
+- `NewStdXMLSignatureSignerModule(privKey, hashAlgo)` — RSA and ECDSA keys
+  (`*rsa.PrivateKey`, `*ecdsa.PrivateKey`); rejects SHA-1
+- `NewStdXMLStandardCryptoVerifierModuleWithNoRevocationCheck()` — RSA
+  PKCS#1 v1.5 and ECDSA verification; checks certificate validity period but
+  performs no revocation checks
+
+### Custom modules
+
+To use an HSM/PKCS#11 backend, Ed25519, or post-quantum algorithms
+(ML-DSA URIs are already registered in `spec` but require a custom module),
+implement the interfaces and pass your module to `BuildSignature` /
+`NewDefaultValidationContext`:
+
+```go
+type hsmSignerModule struct {
+    handle []byte // HSM key handle
+}
+
+func (m *hsmSignerModule) GetXMLSignatureAlgorithmID() (spec.XMLSignatureAlgorithmID, error) {
+    return spec.RSASHA256SignatureMethod, nil
+}
+
+func (m *hsmSignerModule) SignSignedInfo(signedInfo []byte) ([]byte, error) {
+    return hsm.Sign(m.handle, signedInfo) // your HSM call
+}
+
+builder := xmlsig.NewXMLSignatureBuilder(dm)
+// ... configure references ...
+sig, err := builder.BuildSignature(&hsmSignerModule{handle: handle})
+```
+
+### Security note
+
+During validation, algorithm URIs come from the signed document — i.e. from
+untrusted input. The library passes them through to your module unchanged; the
+module is the **only** enforcement point for which algorithms are accepted.
+A correct implementation pins itself to the algorithm(s) it supports and
+returns an error for every other URI it receives.
 
 ## Architecture
 
