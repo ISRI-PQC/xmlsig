@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"time"
 
-	"cyber.ee/agile/xmlsig/spec"
+	"github.com/isri-pqc/xmlsig/spec"
 )
 
 // Domain errors returned by standard crypto implementations.

@@ -1,4 +1,4 @@
-module cyber.ee/agile/xmlsig
+module github.com/isri-pqc/xmlsig
 
 go 1.25
 

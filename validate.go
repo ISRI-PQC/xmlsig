@@ -10,10 +10,10 @@ import (
 	"regexp"
 	"strings"
 
-	"cyber.ee/agile/xmlsig/canonicalizers"
-	c "cyber.ee/agile/xmlsig/crypto"
-	"cyber.ee/agile/xmlsig/etreeutils"
-	"cyber.ee/agile/xmlsig/spec"
+	"github.com/isri-pqc/xmlsig/canonicalizers"
+	c "github.com/isri-pqc/xmlsig/crypto"
+	"github.com/isri-pqc/xmlsig/etreeutils"
+	"github.com/isri-pqc/xmlsig/spec"
 	"github.com/beevik/etree"
 )
 

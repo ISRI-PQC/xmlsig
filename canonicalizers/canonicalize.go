@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"cyber.ee/agile/xmlsig/etreeutils"
-	"cyber.ee/agile/xmlsig/spec"
+	"github.com/isri-pqc/xmlsig/etreeutils"
+	"github.com/isri-pqc/xmlsig/spec"
 	"github.com/beevik/etree"
 )
 

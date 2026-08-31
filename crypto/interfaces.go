@@ -1,7 +1,7 @@
 package crypto
 
 import (
-	"cyber.ee/agile/xmlsig/spec"
+	"github.com/isri-pqc/xmlsig/spec"
 )
 
 // === KEY INTERFACES TO IMPLEMENT ===

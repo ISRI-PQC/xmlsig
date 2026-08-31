@@ -36,8 +36,8 @@ import (
     "math/big"
     "time"
 
-    "cyber.ee/agile/xmlsig"
-    "cyber.ee/agile/xmlsig/crypto"
+    "github.com/isri-pqc/xmlsig"
+    "github.com/isri-pqc/xmlsig/crypto"
     "github.com/beevik/etree"
 )
 

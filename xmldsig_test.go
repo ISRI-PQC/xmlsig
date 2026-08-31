@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"cyber.ee/agile/xmlsig"
-	"cyber.ee/agile/xmlsig/canonicalizers"
-	c "cyber.ee/agile/xmlsig/crypto"
+	"github.com/isri-pqc/xmlsig"
+	"github.com/isri-pqc/xmlsig/canonicalizers"
+	c "github.com/isri-pqc/xmlsig/crypto"
 	"github.com/beevik/etree"
 	lfdsig "github.com/lafriks/go-xmldsig/v2"
 	dsig "github.com/russellhaering/goxmldsig"

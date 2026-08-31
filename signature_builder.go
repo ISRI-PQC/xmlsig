@@ -98,9 +98,9 @@ package xmlsig
 import (
 	"encoding/base64"
 
-	"cyber.ee/agile/xmlsig/canonicalizers"
-	"cyber.ee/agile/xmlsig/crypto"
-	"cyber.ee/agile/xmlsig/spec"
+	"github.com/isri-pqc/xmlsig/canonicalizers"
+	"github.com/isri-pqc/xmlsig/crypto"
+	"github.com/isri-pqc/xmlsig/spec"
 	"github.com/beevik/etree"
 )
 

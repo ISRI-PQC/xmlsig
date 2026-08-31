@@ -3,7 +3,7 @@ package canonicalizers
 import (
 	"fmt"
 
-	"cyber.ee/agile/xmlsig/spec"
+	"github.com/isri-pqc/xmlsig/spec"
 )
 
 // BuildCanonicalizerFromTransforms applies a transform chain and returns the
