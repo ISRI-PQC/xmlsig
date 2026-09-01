@@ -12,12 +12,19 @@ not be used blindly in production: review the code, validate its behavior
 against your threat model, and test with your own use cases before relying
 on it for production signing or validation.
 
+The codebase was analyzed with [deepsec](https://github.com/vercel-labs/deepsec);
+all findings from that analysis were reviewed and fixed. This is a
+tool-assisted analysis, not a security audit — see the notice above.
+
 ## Acknowledgements
 
 This project is based in large part on [goxmldsig](https://github.com/russellhaering/goxmldsig)
 by Russell Haering — a pure Go implementation of XML Digital Signatures, licensed
 under Apache-2.0. Much of the code in this repo derives from that project, and
 `etreeutils` is a fork of its namespace/tree helpers.
+
+Security and correctness findings were identified with
+[deepsec](https://github.com/vercel-labs/deepsec).
 
 ## Quick Start
 
@@ -221,7 +228,8 @@ sig, err := builder.BuildSignature(signerMod) // signature appended under the ro
 ```
 
 - Multiple signatures: one builder per signature, each `WithRoot(sameRoot)`;
-  they appear in the order their builders run.
+  they appear in the order their builders run (each builder is single-use —
+  `BuildSignature` may be called at most once per builder).
 - When the root's in-scope context already binds the DS prefix, the
   `<ds:Signature>` element omits its own `xmlns:ds` declaration.
 - `WithRoot` may be combined with `WithParent` only when the parent **is** the

@@ -159,8 +159,12 @@ func NSTraverse(ctx NSContext, el *etree.Element, handle NSIterHandler) error {
 	return nil
 }
 
-// NSDetatch makes a copy of the passed element, and declares any namespaces in
-// the passed context onto the new element before returning it.
+// NSDetatch makes a copy of the passed element and declares any namespaces
+// in the passed context that the element does not already declare itself.
+//
+// The element's own namespace declarations are kept in place: a re-binding
+// (same prefix bound to a different URI) must survive at its own element,
+// while only ANCESTOR bindings are hoisted onto the detached copy's root.
 func NSDetatch(ctx NSContext, el *etree.Element) (*etree.Element, error) {
 	ctx, err := ctx.SubContext(el)
 	if err != nil {
@@ -172,20 +176,30 @@ func NSDetatch(ctx NSContext, el *etree.Element) (*etree.Element, error) {
 	// Build a new attribute list
 	attrs := make([]etree.Attr, 0, len(el.Attr))
 
-	// First copy over anything that isn't a namespace declaration
+	// Copy ALL attributes, including the element's own namespace
+	// declarations: a re-binding (same prefix, different URI) must
+	// survive at its own element; only ANCESTOR bindings are hoisted
+	// below.
+	for _, attr := range el.Attr {
+		attrs = append(attrs, attr)
+	}
+
+	// Collect the element's own declarations so the hoist loop below
+	// does not emit a duplicate of them.
+	own := make(map[string]string, len(el.Attr))
 	for _, attr := range el.Attr {
 		if attr.Space == XmlnsPrefix {
+			own[attr.Key] = attr.Value
 			continue
 		}
 
 		if attr.Space == DefaultPrefix && attr.Key == XmlnsPrefix {
-			continue
+			own[DefaultPrefix] = attr.Value
 		}
-
-		attrs = append(attrs, attr)
 	}
 
-	// Append all in-context namespace declarations
+	// Append in-context namespace declarations the element does not
+	// declare itself
 	for prefix, namespace := range ctx.Prefixes {
 		// Skip the implicit "xml" and "xmlns" prefix declarations
 		if prefix == XmlnsPrefix || prefix == XmlPrefix {
@@ -194,6 +208,13 @@ func NSDetatch(ctx NSContext, el *etree.Element) (*etree.Element, error) {
 
 		// Also skip declararing the default namespace as XMLNamespace
 		if prefix == DefaultPrefix && namespace == XMLNamespace {
+			continue
+		}
+
+		// The element declares this prefix itself (ctx is ctx.SubContext(el),
+		// so its own binding is the innermost value here): its declaration is
+		// already kept above, so do not hoist a duplicate.
+		if own[prefix] == namespace {
 			continue
 		}
 

@@ -2,6 +2,7 @@ package xmlsig
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -87,6 +88,14 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 			return nil, fmt.Errorf("xmldsig: embedded element is missing its Id attribute (%s) — set it before WithEmbeddedElement", b.IdAttribute)
 		}
 	}
+
+	// Single-use: everything below mutates builder state in place (objects
+	// are wrapped, keyInfo/objects are attached). Fail fast on reuse instead
+	// of reparenting the shared keyInfo/objects into a second signature.
+	if b.built {
+		return nil, errors.New("xmldsig: builder is single-use — BuildSignature was already called; create a new builder per signature")
+	}
+	b.built = true
 
 	err = b.prepareObjects()
 	if err != nil {
@@ -226,6 +235,20 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 	// registration order.
 	var embeddedObj *etree.Element
 	var embeddedUnderSig []*etree.Element
+	// On error in this window the partially built signature is detached from
+	// the caller's tree (mirroring restoreOnErr for SignedProperties). The
+	// placed embedded elements and the shared Object are copies that are
+	// children of sig, so detaching sig removes them; the wrapped
+	// SignedProperties element (if any) is also a child of sig and goes with it.
+	restoreEmbedded := func() {
+		if b.parent != nil {
+			b.parent.RemoveChild(sig)
+		}
+		if b.root != nil {
+			b.root.RemoveChild(sig)
+		}
+		b.embeddedElements = nil
+	}
 	for i := range b.embeddedElements {
 		e := b.embeddedElements[i]
 		// COPY the element before placing it (do not mutate the caller's
@@ -259,6 +282,7 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 		if e.RefTargetId != "" {
 			t := placed.FindElement(fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, e.RefTargetId))
 			if t == nil {
+				restoreEmbedded()
 				return nil, fmt.Errorf("xmldsig: embedded element copy is missing descendant with %s=%q", b.IdAttribute, e.RefTargetId)
 			}
 			target = t
@@ -266,10 +290,12 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 
 		canonicalData, err := canonicalizers.CanonicalizeInContext(target, b.canonicalizer)
 		if err != nil {
+			restoreEmbedded()
 			return nil, fmt.Errorf("xmldsig: canonicalize embedded element: %w", err)
 		}
 		digestBytes, err := b.dm.GetDigestFunc(b.digestMethod)(canonicalData)
 		if err != nil {
+			restoreEmbedded()
 			return nil, fmt.Errorf("xmldsig: digest embedded element: %w", err)
 		}
 
@@ -301,7 +327,20 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 		}
 	}
 
-	canonicalSignedInfoToSign, err := b.canonicalizer.Canonicalize(signedInfoToSign)
+	// The copy carries no namespace declarations of its own (the ds
+	// prefix is declared on the parent Signature element), so contextual
+	// canonicalizers must be given the context built at the attached
+	// original's position.
+	var canonicalSignedInfoToSign []byte
+	if cc, ok := b.canonicalizer.(canonicalizers.ContextualCanonicalizer); ok {
+		nsCtx, err := etreeutils.NSBuildParentContext(signedInfo)
+		if err != nil {
+			return nil, fmt.Errorf("xmldsig: failed to build signed info namespace context: %w", err)
+		}
+		canonicalSignedInfoToSign, err = cc.CanonicalizeWithContext(nsCtx, signedInfoToSign)
+	} else {
+		canonicalSignedInfoToSign, err = b.canonicalizer.Canonicalize(signedInfoToSign)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("xmldsig: failed to canonicalize signed info: %w", err)
 	}
@@ -502,11 +541,11 @@ func (b *XMLSignatureBuilder) digestElementReference(
 ) ([]byte, error) {
 	elementToDigest := elementToReference.Copy()
 
-	// Remove the Signature element before canonicalization and hashing.
-	// Mirrors the validator path, keeping signing and validation symmetric.
-	if enveloped {
-		removeSignatureElement(elementToDigest)
-	}
+	// The signature being built is NOT part of this copy (it is attached
+	// to the tree only after the digests are computed), so the enveloped
+	// transform has nothing to remove here. Any OTHER signature already in
+	// the document must REMAIN in the digest: the enveloped transform
+	// removes only the signature being signed.
 
 	if !b.canonicalizer.IsExclusive() {
 		// CollectAllNamespacesForNonExclusiveCanonicalizer returns a detached copy
@@ -520,7 +559,7 @@ func (b *XMLSignatureBuilder) digestElementReference(
 		}
 	}
 
-	return b.canonicalizeAndDigestElement(elementToDigest)
+	return b.canonicalizeAndDigestElement(elementToReference, elementToDigest)
 }
 
 // digestObjectReference canonicalizes and hashes an element referenced from an Object,
@@ -531,52 +570,58 @@ func (b *XMLSignatureBuilder) digestObjectReference(
 	object := entry.Element
 	elementToDigest := elementToReference.Copy()
 
-	if !b.canonicalizer.IsExclusive() {
-		// When using non-exclusive canonicalization, the canonical form
-		// of the element must declare all namespaces that are in scope at its final
-		// enveloped location in the document. We build a single namespace context
-		// by chaining SubContext calls down the actual attachment hierarchy:
-		// parent → Object → target element. This preserves every namespace
-		// declaration along the path, unlike the previous fragmented approach
-		// which lost intermediate scopes via shallow map merging.
+	// When using non-exclusive canonicalization, the canonical form
+	// of the element must declare all namespaces that are in scope at its final
+	// enveloped location in the document. We build a single namespace context
+	// by chaining SubContext calls down the actual attachment hierarchy:
+	// parent → Object → target element. This preserves every namespace
+	// declaration along the path, unlike the previous fragmented approach
+	// which lost intermediate scopes via shallow map merging.
+	//
+	// The chain is shared by both branches: the non-exclusive branch detaches
+	// the copy into it, the exclusive branch hands it to CanonicalizeWithContext
+	// (elementToReference is a descendant of the not-yet-attached Object
+	// wrapper, so a context built from its own parent chain would miss
+	// b.parent's declarations).
 
-		var ctx etreeutils.NSContext
-		var err error
+	var ctx etreeutils.NSContext
+	var err error
 
-		if b.parent != nil {
-			ctx, err = etreeutils.NSBuildParentContext(b.parent)
-			if err != nil {
-				return nil, fmt.Errorf("building parent namespace context: %w", err)
-			}
-
-			// Walk down the attachment hierarchy, picking up namespace
-			// declarations at each level.
-			ctx, err = ctx.SubContext(b.parent)
-			if err != nil {
-				return nil, fmt.Errorf("adding parent namespace context: %w", err)
-			}
-		} else {
-			ctx = etreeutils.DefaultNSContext
-		}
-
-		ctx, err = ctx.SubContext(object)
+	if b.parent != nil {
+		ctx, err = etreeutils.NSBuildParentContext(b.parent)
 		if err != nil {
-			return nil, fmt.Errorf("adding object namespace context: %w", err)
+			return nil, fmt.Errorf("building parent namespace context: %w", err)
 		}
 
-		// Capture namespaces on any intermediate elements between Object
-		// and the target node (walking up from Object's direct child
-		// towards the target element). Skipping these would lose xmlns
-		// declarations and break Inclusive C14N compliance.
-		curr := elementToReference.Parent()
-		for curr != nil && curr != object {
-			ctx, err = ctx.SubContext(curr)
-			if err != nil {
-				return nil, fmt.Errorf("adding intermediate namespace context: %w", err)
-			}
-			curr = curr.Parent()
+		// Walk down the attachment hierarchy, picking up namespace
+		// declarations at each level.
+		ctx, err = ctx.SubContext(b.parent)
+		if err != nil {
+			return nil, fmt.Errorf("adding parent namespace context: %w", err)
 		}
+	} else {
+		ctx = etreeutils.DefaultNSContext
+	}
 
+	ctx, err = ctx.SubContext(object)
+	if err != nil {
+		return nil, fmt.Errorf("adding object namespace context: %w", err)
+	}
+
+	// Capture namespaces on any intermediate elements between Object
+	// and the target node (walking up from Object's direct child
+	// towards the target element). Skipping these would lose xmlns
+	// declarations and break Inclusive C14N compliance.
+	curr := elementToReference.Parent()
+	for curr != nil && curr != object {
+		ctx, err = ctx.SubContext(curr)
+		if err != nil {
+			return nil, fmt.Errorf("adding intermediate namespace context: %w", err)
+		}
+		curr = curr.Parent()
+	}
+
+	if !b.canonicalizer.IsExclusive() {
 		ctx, err = ctx.SubContext(elementToDigest)
 		if err != nil {
 			return nil, fmt.Errorf("adding element namespace context: %w", err)
@@ -593,9 +638,23 @@ func (b *XMLSignatureBuilder) digestObjectReference(
 		if err != nil {
 			return nil, fmt.Errorf("detaching element for canonicalization: %w", err)
 		}
+	} else {
+		// Exclusive canonicalization walks the copy's own tree against the
+		// context in scope above the element; do NOT SubContext the element
+		// here (CanonicalizeWithContext applies it internally). Ensure the
+		// ds namespace is in scope as well (the object is not yet a child
+		// of the signature element, so the ds prefix may not be present in
+		// any parent's declarations).
+		if _, exists := ctx.Prefixes[b.Prefix]; !exists {
+			// Copy before mutating: when b.parent is nil, ctx is the shared
+			// DefaultNSContext.
+			ctx = ctx.Copy()
+			ctx.Prefixes[b.Prefix] = spec.XmlDSigNamespace
+		}
+		return b.canonicalizeAndDigestElementInContext(ctx, elementToDigest)
 	}
 
-	return b.canonicalizeAndDigestElement(elementToDigest)
+	return b.canonicalizeAndDigestElement(elementToReference, elementToDigest)
 }
 
 // applyPrefixesToExternalRef sets the ds: namespace prefix on all sub-elements
@@ -616,8 +675,41 @@ func (b *XMLSignatureBuilder) applyPrefixesToExternalRef(ref *etree.Element) {
 	}
 }
 
-func (b *XMLSignatureBuilder) canonicalizeAndDigestElement(el *etree.Element) ([]byte, error) {
-	data, err := b.canonicalizer.Canonicalize(el)
+// canonicalizeAndDigestElement canonicalizes the detached copy and digests
+// the canonical form. source is the attached original element: contextual
+// canonicalizers need the namespace context in scope above the element,
+// which is only complete at the element's attached position, so it is
+// derived from the original's parent chain, not the copy's.
+func (b *XMLSignatureBuilder) canonicalizeAndDigestElement(source, copy *etree.Element) ([]byte, error) {
+	var data []byte
+	var err error
+	if cc, ok := b.canonicalizer.(canonicalizers.ContextualCanonicalizer); ok {
+		nsCtx, err := etreeutils.NSBuildParentContext(source)
+		if err != nil {
+			return nil, fmt.Errorf("building namespace context: %w", err)
+		}
+		data, err = cc.CanonicalizeWithContext(nsCtx, copy)
+	} else {
+		data, err = b.canonicalizer.Canonicalize(copy)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("error canonicalizing element: %w", err)
+	}
+	return b.dm.GetDigestFunc(b.digestMethod)(data)
+}
+
+// canonicalizeAndDigestElementInContext is like canonicalizeAndDigestElement
+// but takes the namespace context explicitly, for call sites that build the
+// context from a hierarchy the element's own parent chain does not cover
+// (e.g. targets inside a not-yet-attached Object).
+func (b *XMLSignatureBuilder) canonicalizeAndDigestElementInContext(nsCtx etreeutils.NSContext, copy *etree.Element) ([]byte, error) {
+	var data []byte
+	var err error
+	if cc, ok := b.canonicalizer.(canonicalizers.ContextualCanonicalizer); ok {
+		data, err = cc.CanonicalizeWithContext(nsCtx, copy)
+	} else {
+		data, err = b.canonicalizer.Canonicalize(copy)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error canonicalizing element: %w", err)
 	}

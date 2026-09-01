@@ -57,6 +57,9 @@ var (
 	// ErrReferencedElementNotFound indicates that a URI-based reference could not
 	// be resolved to an element during validation.
 	ErrReferencedElementNotFound = errors.New("xmldsig: referenced element not found")
+	// ErrUnresolvedExternalRef indicates that an external-reference URI could not
+	// be resolved and its content was never verified.
+	ErrUnresolvedExternalRef = errors.New("xmldsig: external reference could not be resolved and was not verified")
 )
 
 // ResolveFn resolves an external reference URI to its raw byte payload.
@@ -67,9 +70,14 @@ type ResolveFn func(uri string) ([]byte, error)
 type ValidationContext struct {
 	TrustedCertificates [][]byte
 	IdAttribute         string
-	ResolveExternalRef  ResolveFn // optional; nil => unresolved externals are skipped
-	verifier            c.XMLSignatureVerifierModule
-	digester            c.XMLDigestModule
+	// AllowUnresolvedExternalRefs controls handling of external-reference URIs that
+	// cannot be resolved (no resolver configured, or the resolver returns nil).
+	// When false (default) validation fails with ErrUnresolvedExternalRef: the
+	// referenced content was never verified. When true such references are skipped.
+	AllowUnresolvedExternalRefs bool
+	ResolveExternalRef          ResolveFn // optional; unresolved externals fail unless AllowUnresolvedExternalRefs is set
+	verifier                    c.XMLSignatureVerifierModule
+	digester                    c.XMLDigestModule
 }
 
 func NewDefaultValidationContext(trustedCerts [][]byte, vm c.XMLSignatureVerifierModule, dm c.XMLDigestModule) *ValidationContext {
@@ -129,12 +137,19 @@ func (ctx *ValidationContext) validateWith(el *etree.Element, sigId string) erro
 		return fmt.Errorf("error finding signature: %w", err)
 	}
 
+	// Identity of the etree element holding this signature, so the
+	// enveloped-signature transform removes exactly this node.
+	sigElId := ""
+	if sigEl := sig.UnderlyingElement(); sigEl != nil {
+		sigElId = sigEl.SelectAttrValue(ctx.IdAttribute, "")
+	}
+
 	cert, err := ctx.processKeyInfo(sig)
 	if err != nil {
 		return fmt.Errorf("error verifying certificate: %w", err)
 	}
 
-	return ctx.validateSignature(el, sig, cert)
+	return ctx.validateSignature(el, sig, cert, sigElId)
 }
 
 // Transform returns a new element equivalent to the passed root el, but with
@@ -142,17 +157,19 @@ func (ctx *ValidationContext) validateWith(el *etree.Element, sigId string) erro
 func (ctx *ValidationContext) transform(
 	el *etree.Element,
 	ref *spec.Reference,
+	sigElId string,
 ) (canonicalizers.Canonicalizer, error) {
 	c, err := canonicalizers.BuildCanonicalizerFromTransforms(ref.Transforms.Transforms)
 	if err != nil {
 		return nil, fmt.Errorf("xmldsig: %w", err)
 	}
 
-	// Handle enveloped-signature transform: remove the Signature element from
-	// the element tree before the returned canonicalizer processes it.
+	// Handle enveloped-signature transform: remove the specific Signature
+	// element being validated from the element tree before the returned
+	// canonicalizer processes it.
 	for _, t := range ref.Transforms.Transforms {
 		if spec.XMLCanonicalizationAlgorithmID(t.Algorithm) == spec.EnvelopedSignatureAlgorithmId {
-			removeSignatureElement(el)
+			removeSignatureElement(el, sigElId, ctx.IdAttribute)
 			break
 		}
 	}
@@ -233,7 +250,7 @@ func (ctx *ValidationContext) verifySignedInfo(sig *spec.Signature, signatureMet
 	return nil
 }
 
-func (ctx *ValidationContext) validateSignature(el *etree.Element, sig *spec.Signature, cert []byte) error {
+func (ctx *ValidationContext) validateSignature(el *etree.Element, sig *spec.Signature, cert []byte, sigElId string) error {
 references_loop:
 	for _, ref := range sig.SignedInfo.References {
 		elContainingSig := el.Copy()
@@ -252,6 +269,9 @@ references_loop:
 				ref.URI[0] != '#':
 				// Truly external URI.
 				if ctx.ResolveExternalRef == nil {
+					if !ctx.AllowUnresolvedExternalRefs {
+						return fmt.Errorf("xmldsig: external reference %q not verified: no resolver configured: %w", ref.URI, ErrUnresolvedExternalRef)
+					}
 					continue references_loop
 				}
 				resolved, err := ctx.ResolveExternalRef(ref.URI)
@@ -260,8 +280,12 @@ references_loop:
 				}
 				if resolved == nil {
 					// Resolver returned nil with no error — either the URI is
-					// genuinely unknown or the payload is empty. Skip gracefully
-					// so later references are still validated.
+					// genuinely unknown or the payload is empty. Fail closed
+					// unless skipping is explicitly allowed: the referenced
+					// content was never verified.
+					if !ctx.AllowUnresolvedExternalRefs {
+						return fmt.Errorf("xmldsig: external reference %q not verified: resolver returned nil: %w", ref.URI, ErrUnresolvedExternalRef)
+					}
 					continue references_loop
 				}
 				digest, err := ctx.digestResolvedElement(
@@ -307,18 +331,24 @@ references_loop:
 		}
 
 		refForTransforms := ref
-		if len(ref.Transforms.Transforms) == 0 {
-			// Same-document node-set reference with no Transforms: convert to
-			// octets using Canonical XML (XML-DSig §4.3.3.2) — the document's
-			// declared CanonicalizationMethod is the interop contract.
-			refForTransforms.Transforms = spec.Transforms{Transforms: []spec.Transform{{
+		if !hasCanonicalizationTransform(ref.Transforms.Transforms) {
+			// Node-set reference whose transform chain declares no
+			// canonicalization transform (empty, or e.g. only
+			// enveloped-signature): per XML-DSig §4.3.3.2 the octets are
+			// converted using the document's declared CanonicalizationMethod.
+			// Append it to the chain so the remaining transforms (e.g.
+			// enveloped-signature) still apply before canonicalization.
+			chain := make([]spec.Transform, 0, len(ref.Transforms.Transforms)+1)
+			chain = append(chain, ref.Transforms.Transforms...)
+			chain = append(chain, spec.Transform{
 				Algorithm: sig.SignedInfo.CanonicalizationMethod.Algorithm,
-			}}}
+			})
+			refForTransforms.Transforms = spec.Transforms{Transforms: chain}
 		}
 
 		// Perform all transformations listed in the 'SignedInfo'
 		// Basically, this means removing the 'SignedInfo' and returning canonicalizer
-		canonicalizer, err := ctx.transform(elContainingSig, &refForTransforms)
+		canonicalizer, err := ctx.transform(elContainingSig, &refForTransforms, sigElId)
 		if err != nil {
 			return fmt.Errorf("error transforming element: %w", err)
 		}
@@ -371,15 +401,61 @@ references_loop:
 	return nil
 }
 
-// removeSignatureElement removes the first <Signature> child from el.
-// Used exclusively for the enveloped-signature transform during validation.
-func removeSignatureElement(el *etree.Element) {
+// removeSignatureElement removes the ds:Signature child that is the specific
+// signature being validated from el. Used exclusively for the
+// enveloped-signature transform during validation (XML-DSIG §6.2.2): the
+// removed node must be the signature containing the reference being
+// verified — matched by its Id attribute when available, and always by
+// namespace (the child must be in the XML-DSig namespace, so a same-named
+// element from another namespace is never treated as a signature). When no
+// match is found nothing is removed; the subsequent digest check then fails,
+// so the validator fails closed.
+func removeSignatureElement(el *etree.Element, sigElId, idAttr string) {
+	parentCtx, err := etreeutils.NSBuildParentContext(el)
+	if err != nil {
+		return
+	}
+	ctx, err := parentCtx.SubContext(el)
+	if err != nil {
+		return
+	}
+
 	for i, child := range el.Child {
-		if elem, ok := child.(*etree.Element); ok && elem.Tag == spec.SignatureTag {
-			el.RemoveChildAt(i)
-			break
+		candidate, ok := child.(*etree.Element)
+		if !ok || candidate.Tag != spec.SignatureTag {
+			continue
+		}
+		childCtx, err := ctx.SubContext(candidate)
+		if err != nil {
+			return
+		}
+		ns, err := childCtx.LookupPrefix(candidate.Space)
+		if err != nil || ns != spec.XmlDSigNamespace {
+			continue
+		}
+		if sigElId != "" && candidate.SelectAttrValue(idAttr, "") != sigElId {
+			continue
+		}
+		el.RemoveChildAt(i)
+		return
+	}
+}
+
+// hasCanonicalizationTransform reports whether the chain declares any
+// canonicalization transform. Per XML-DSig §4.3.3.2, a node-set reference
+// whose Transform list is empty or contains only non-canonicalizing
+// transforms (e.g. enveloped-signature) converts to octets using the
+// document's declared CanonicalizationMethod.
+func hasCanonicalizationTransform(transforms []spec.Transform) bool {
+	for _, t := range transforms {
+		switch spec.XMLCanonicalizationAlgorithmID(t.Algorithm) {
+		case spec.CanonicalXML10AlgorithmId, spec.CanonicalXML10WithCommentsAlgorithmId,
+			spec.CanonicalXML10ExclusiveAlgorithmId, spec.CanonicalXML10ExclusiveWithCommentsAlgorithmId,
+			spec.CanonicalXML11AlgorithmId, spec.CanonicalXML11WithCommentsAlgorithmId:
+			return true
 		}
 	}
+	return false
 }
 
 // In most places, we use etree Elements, but while deserializing the Signature, we use

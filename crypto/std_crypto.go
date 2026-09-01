@@ -32,8 +32,12 @@ func NewStdXMLDigestModule() XMLDigestModule {
 }
 
 func (s standardDigestModule) GetDigestFunc(digestAlgoId spec.XMLDigestAlgorithmID) func(input []byte) ([]byte, error) {
+	// SHA-1 is deliberately absent from the digest map: practical collision
+	// attacks (SHAttered 2017) make it unsafe as a reference digest, matching
+	// the SHA-1 rejection already applied to signature hash algorithms
+	// (ErrSHA1NotAllowed). GetDigestFunc therefore returns a function that
+	// fails with ErrUnsupportedDigestAlgorithm for it.
 	m := map[spec.XMLDigestAlgorithmID]crypto.Hash{
-		spec.SHA1DigestAlgorithmId:   crypto.SHA1,
 		spec.SHA224DigestAlgorithmId: crypto.SHA224,
 		spec.SHA256DigestAlgorithmId: crypto.SHA256,
 		spec.SHA384DigestAlgorithmId: crypto.SHA384,

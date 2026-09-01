@@ -230,6 +230,9 @@ type EmbeddedElement struct {
 // Building a signature never returns an error directly. Errors surface during
 // the subsequent Sign() call as structured errors wrapping package-level
 // sentinel values (e.g., [ErrParentElementNotFound]). Inspect with errors.Is().
+//
+// A builder is single-use: BuildSignature mutates its state in place and may
+// be called at most once — create a new builder for each signature.
 type XMLSignatureBuilder struct {
 	IdAttribute   string
 	Prefix        string
@@ -240,6 +243,12 @@ type XMLSignatureBuilder struct {
 	keyInfo *etree.Element
 
 	signatureId string
+
+	// built marks the builder as consumed. BuildSignature mutates builder
+	// state in place (prepareObjects rewrites b.objects; keyInfo and objects
+	// are attached to the signature, not copied), so a builder produces
+	// exactly one signature.
+	built bool
 
 	parent                 *etree.Element
 	parentElementIDsToSign []string
@@ -350,7 +359,7 @@ func (b *XMLSignatureBuilder) WithCanonicalizer(canonicalizer canonicalizers.Can
 //	SHA256DigestAlgorithmId  - SHA-256 (recommended minimum)
 //	SHA384DigestAlgorithmId  - SHA-384 (stronger)
 //	SHA512DigestAlgorithmId  - SHA-512 (strongest widely supported)
-//	SHA1DigestAlgorithmId    - SHA-1 (deprecated; rejected by default)
+//	SHA1DigestAlgorithmId    - SHA-1 (deprecated; always rejected — GetDigestFunc fails with ErrUnsupportedDigestAlgorithm)
 //
 // The digest algorithm must match what the crypto.SignerModule expects.
 func (b *XMLSignatureBuilder) WithDigestMethod(digestMethod spec.XMLDigestAlgorithmID) *XMLSignatureBuilder {
@@ -387,7 +396,15 @@ func (b *XMLSignatureBuilder) WithCerts(certsDer [][]byte) {
 		}
 	}
 
-	x509Data := b.createNamespacedElement(b.keyInfo, spec.X509DataTag)
+	// Append to the existing X509Data (as documented): create it only on the
+	// first call. The validator unmarshals KeyInfo into a single *X509Data
+	// field, so multiple X509Data siblings hide earlier certificates from it.
+	var x509Data *etree.Element
+	if existing := b.keyInfo.FindElement("./" + spec.X509DataTag); existing != nil {
+		x509Data = existing
+	} else {
+		x509Data = b.createNamespacedElement(b.keyInfo, spec.X509DataTag)
+	}
 	for _, cert := range certsDer {
 		b.createNamespacedElement(x509Data, spec.X509CertificateTag).SetText(base64.StdEncoding.EncodeToString(cert))
 	}

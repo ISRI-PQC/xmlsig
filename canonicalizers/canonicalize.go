@@ -17,6 +17,15 @@ type Canonicalizer interface {
 	IsExclusive() bool
 }
 
+// ContextualCanonicalizer is implemented by canonicalizers that accept the
+// namespace context explicitly. Canonicalize derives the context from the
+// element's parent chain, which fails for detached copies; callers that
+// canonicalize a detached copy of an attached element pass the context
+// built at the original element's position instead.
+type ContextualCanonicalizer interface {
+	CanonicalizeWithContext(ctx etreeutils.NSContext, el *etree.Element) ([]byte, error)
+}
+
 type NullCanonicalizer struct{}
 
 func MakeNullCanonicalizer() Canonicalizer {
@@ -28,8 +37,8 @@ func (c *NullCanonicalizer) Algorithm() spec.XMLCanonicalizationAlgorithmID {
 }
 
 func (c *NullCanonicalizer) Canonicalize(el *etree.Element) ([]byte, error) {
-	scope := make(map[string]struct{})
-	return CanonicalSerialize(canonicalPrep(el, scope, false, true))
+	scope := make(map[string]string)
+	return CanonicalSerialize(canonicalPrep(el, scope, true))
 }
 
 func (c *NullCanonicalizer) IsExclusive() bool {
@@ -65,12 +74,17 @@ func (c *c14N10ExclusiveCanonicalizer) Canonicalize(el *etree.Element) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
+	return c.CanonicalizeWithContext(ctx, el)
+}
 
+// CanonicalizeWithContext canonicalizes the input Element against the given
+// namespace context, which is the context in scope ABOVE the element
+// (TransformExcC14nWithContext applies SubContext internally).
+func (c *c14N10ExclusiveCanonicalizer) CanonicalizeWithContext(ctx etreeutils.NSContext, el *etree.Element) ([]byte, error) {
 	el = el.Copy()
-	if err = TransformExcC14nWithContext(ctx, el, c.prefixList, c.comments); err != nil {
+	if err := TransformExcC14nWithContext(ctx, el, c.prefixList, c.comments); err != nil {
 		return nil, err
 	}
-
 	return CanonicalSerialize(el)
 }
 
@@ -105,8 +119,8 @@ func MakeC14N11WithCommentsCanonicalizer() Canonicalizer {
 
 // Canonicalize transforms the input Element into a serialized XML document in canonical form.
 func (c *c14N11Canonicalizer) Canonicalize(el *etree.Element) ([]byte, error) {
-	scope := make(map[string]struct{})
-	return CanonicalSerialize(canonicalPrep(el, scope, true, c.comments))
+	scope := make(map[string]string)
+	return CanonicalSerialize(canonicalPrep(el, scope, c.comments))
 }
 
 func (c *c14N11Canonicalizer) Algorithm() spec.XMLCanonicalizationAlgorithmID {
@@ -140,8 +154,8 @@ func MakeC14N10WithCommentsCanonicalizer() Canonicalizer {
 
 // Canonicalize transforms the input Element into a serialized XML document in canonical form.
 func (c *c14N10Canonicalizer) Canonicalize(el *etree.Element) ([]byte, error) {
-	scope := make(map[string]struct{})
-	return CanonicalSerialize(canonicalPrep(el, scope, true, c.comments))
+	scope := make(map[string]string)
+	return CanonicalSerialize(canonicalPrep(el, scope, c.comments))
 }
 
 func (c *c14N10Canonicalizer) Algorithm() spec.XMLCanonicalizationAlgorithmID {
@@ -161,16 +175,17 @@ const nsSpace = "xmlns"
 // for serialization into inclusive canonical form. Specifically this
 // entails:
 //
-// 1. Stripping re-declarations of namespaces
+// 1. Stripping REDUNDANT re-declarations of namespaces (same prefix bound
+//    to the same URI); re-bindings (different URI) are retained
 // 2. Sorting attributes into canonical order
 //
 // Inclusive canonicalization does not strip unused namespaces.
 //
 // TODO(russell_h): This is very similar to excCanonicalPrep - perhaps they should
 // be unified into one parameterized function?
-func canonicalPrep(el *etree.Element, seenSoFar map[string]struct{}, strip bool, comments bool) *etree.Element {
+func canonicalPrep(el *etree.Element, seenSoFar map[string]string, comments bool) *etree.Element {
 	sanitizeNullBytes(el)
-	_seenSoFar := make(map[string]struct{})
+	_seenSoFar := make(map[string]string, len(seenSoFar))
 	for k, v := range seenSoFar {
 		_seenSoFar[k] = v
 	}
@@ -185,10 +200,10 @@ func canonicalPrep(el *etree.Element, seenSoFar map[string]struct{}, strip bool,
 			continue
 		}
 		key := attr.Space + ":" + attr.Key
-		if _, seen := _seenSoFar[key]; !seen {
+		if prev, seen := _seenSoFar[key]; !seen || prev != attr.Value {
 			ne.Attr[n] = attr
 			n++
-			_seenSoFar[key] = struct{}{}
+			_seenSoFar[key] = attr.Value
 		}
 	}
 	ne.Attr = ne.Attr[:n]
@@ -207,7 +222,7 @@ func canonicalPrep(el *etree.Element, seenSoFar map[string]struct{}, strip bool,
 	for i, token := range ne.Child {
 		childElement, ok := token.(*etree.Element)
 		if ok {
-			ne.Child[i] = canonicalPrep(childElement, _seenSoFar, strip, comments)
+			ne.Child[i] = canonicalPrep(childElement, _seenSoFar, comments)
 		}
 	}
 
@@ -283,8 +298,8 @@ func CanonicalizeSignedInfo(signedInfo *etree.Element, alg spec.XMLCanonicalizat
 			return nil, err
 		}
 		comments := alg == spec.CanonicalXML11WithCommentsAlgorithmId
-		scope := make(map[string]struct{})
-		prepped := canonicalPrep(detached, scope, true, comments)
+		scope := make(map[string]string)
+		prepped := canonicalPrep(detached, scope, comments)
 		return CanonicalSerialize(prepped)
 
 	case spec.CanonicalXML10AlgorithmId, spec.CanonicalXML10WithCommentsAlgorithmId:
@@ -298,8 +313,8 @@ func CanonicalizeSignedInfo(signedInfo *etree.Element, alg spec.XMLCanonicalizat
 			return nil, err
 		}
 		comments := alg == spec.CanonicalXML10WithCommentsAlgorithmId
-		scope := make(map[string]struct{})
-		prepped := canonicalPrep(detached, scope, true, comments)
+		scope := make(map[string]string)
+		prepped := canonicalPrep(detached, scope, comments)
 		return CanonicalSerialize(prepped)
 
 	default:

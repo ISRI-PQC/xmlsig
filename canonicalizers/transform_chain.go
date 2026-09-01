@@ -39,7 +39,7 @@ func BuildCanonicalizerFromTransforms(transforms []spec.Transform) (Canonicalize
 			if t.InclusiveNamespaces != nil {
 				prefixList = t.InclusiveNamespaces.PrefixList
 			}
-			c = MakeC14N10ExclusiveCanonicalizerWithPrefixList(prefixList)
+			c = MakeC14N10ExclusiveWithCommentsCanonicalizerWithPrefixList(prefixList)
 
 		case spec.CanonicalXML11AlgorithmId:
 			c = MakeC14N11Canonicalizer()
