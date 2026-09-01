@@ -92,14 +92,22 @@ func transformExcC14n(ctx, declared etreeutils.NSContext, el *etree.Element, inc
 
 	sort.Sort(etreeutils.NewSortedAttrs(scope, el.Attr))
 
-	if !comments {
-		c := 0
-		for c < len(el.Child) {
-			if _, ok := el.Child[c].(*etree.Comment); ok {
+	// Strip PIs unconditionally and comments for the no-comments variants;
+	// the C14N 1.0 exclusive spec drops PIs from the canonical form in all
+	// algorithm variants.
+	c := 0
+	for c < len(el.Child) {
+		switch el.Child[c].(type) {
+		case *etree.ProcInst:
+			el.RemoveChildAt(c)
+		case *etree.Comment:
+			if !comments {
 				el.RemoveChildAt(c)
 			} else {
 				c++
 			}
+		default:
+			c++
 		}
 	}
 

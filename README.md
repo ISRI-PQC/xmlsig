@@ -5,26 +5,16 @@ Fluent, crypto-agile XML Digital Signature (XML-DSIG) library for Go.
 Creates and validates enveloped, enveloping, and detached signatures per
 W3C REC-xmlsignature-20020212 (DSIG v1.1) with partial DSIG R2 support.
 
+
 ## Security Notice
 
-This library has not been audited for security vulnerabilities. It should
-not be used blindly in production: review the code, validate its behavior
-against your threat model, and test with your own use cases before relying
-on it for production signing or validation.
+This library has not been officially audited for security vulnerabilities. It should not be used blindly in production: review the code, validate its behavior against your threat model, and test with your own use cases before relying on it for production signing or validation.
 
 The codebase was analyzed with [deepsec](https://github.com/vercel-labs/deepsec);
 all findings from that analysis were reviewed and fixed. This is a
 tool-assisted analysis, not a security audit — see the notice above.
 
-## Acknowledgements
-
-This project is based in large part on [goxmldsig](https://github.com/russellhaering/goxmldsig)
-by Russell Haering — a pure Go implementation of XML Digital Signatures, licensed
-under Apache-2.0. Much of the code in this repo derives from that project, and
-`etreeutils` is a fork of its namespace/tree helpers.
-
-Security and correctness findings were identified with
-[deepsec](https://github.com/vercel-labs/deepsec).
+See **Security Model** section at the bottom for more details on security assessment.
 
 ## Quick Start
 
@@ -392,6 +382,75 @@ top-level `xmlsig` package.
 | `github.com/beevik/etree`             | XML DOM manipulation             |
 | `github.com/lafriks/go-xmldsig/v2`    | Test cross-validation (indirect) |
 | `github.com/russellhaering/goxmldsig` | Test cross-validation (indirect) |
+
+
+## Security model
+
+The behavior documented here was verified by executable PoC tests
+(`security_docs_audit_test.go`) against the two wrapping-attack references
+cited at the end of this section.
+
+### What the library enforces
+
+- SHA-1 is rejected for both signing and validation; the standard crypto
+  module pins RSA/ECDSA to SHA-224/256/384/512.
+- The validator accepts only canonicalization transforms plus
+  enveloped-signature; any other transform (XSLT, XPath, ...) is a hard
+  error — fail closed.
+- Unresolvable external references fail validation unless
+  `AllowUnresolvedExternalRefs` is explicitly set.
+- The certificate used for validation must be byte-identical to one in the
+  trust store; KeyInfo is not covered by the signature value, so swapping
+  the KeyInfo certificate cannot pass validation.
+- The parser (etree / Go stdlib decoder) performs no entity resolution, no
+  external-DTD fetching, and no network I/O while parsing.
+- The enveloped-signature transform removes only the ds-namespace Signature
+  element being validated (matched by Id when present, always
+  namespace-checked).
+
+### Position and coverage caveats
+
+XML signature protects element content, not document position. References
+identify elements by Id, not by where they sit:
+
+- Whole-wrapper signing — `WithParent(root, []string{xmlsig.SignEntireElement})`
+  producing a Reference with `URI=""` — is the safe default: the digest covers
+  the entire document minus the Signature, which defeats wrapping (moving the
+  signed element into a wrapper element), added-signature, and swap attacks.
+  (Verified by test.)
+- Sub-element (`#Id`) references alone are position-independent: relocating
+  the signed element under the same namespace bindings leaves the digest
+  unchanged (a re-binding to a different namespace DOES break it).
+  Applications that rely on where an element sits must enforce that the
+  element they process is the one they validated.
+- `Validate(el)` only selects signatures whose references target `el` — pass
+  the wrapper root. If no reference targets `el` and `el` carries no Id,
+  validation falls back to the last signature found (dormant for
+  whole-wrapper/BDOC documents whose references use `URI=""`). Use
+  `ValidateSig` to select a signature explicitly by Id.
+- A signature protects only what its references cover: an enveloping
+  signature over a `ds:Object` does not cover sibling elements; sibling
+  ordering is not protected; KeyInfo and other `ds:Signature` children are
+  not bound by the signature value (use `WithSignedSignatureProperties` if
+  they must be).
+
+The wrapping-attack classes above are the core of the two source documents
+used as the analysis references for this section: McIntosh & Austel,
+"XML Signature Element Wrapping Attacks and Countermeasures" (IBM Research
+RC23691, 2005),
+<https://web.archive.org/web/20160303193057/http://domino.research.ibm.com/library/cyberdig.nsf/papers/73053F26BFE5D1D385257067004CFD80/$File/rc23691.pdf>,
+and Peter Gutmann, "Why XML Security is Broken" (2004),
+<https://www.cs.auckland.ac.nz/~pgut001/pubs/xmlsec.txt>.
+
+## Acknowledgements
+
+This project is based in large part on [goxmldsig](https://github.com/russellhaering/goxmldsig)
+by Russell Haering — a pure Go implementation of XML Digital Signatures, licensed
+under Apache-2.0. Much of the code in this repo derives from that project, and
+`etreeutils` is a fork of its namespace/tree helpers.
+
+Security and correctness findings were identified with
+[deepsec](https://github.com/vercel-labs/deepsec).
 
 ## License
 

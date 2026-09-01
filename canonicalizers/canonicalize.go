@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/isri-pqc/xmlsig/etreeutils"
 	"github.com/isri-pqc/xmlsig/spec"
@@ -120,7 +121,11 @@ func MakeC14N11WithCommentsCanonicalizer() Canonicalizer {
 // Canonicalize transforms the input Element into a serialized XML document in canonical form.
 func (c *c14N11Canonicalizer) Canonicalize(el *etree.Element) ([]byte, error) {
 	scope := make(map[string]string)
-	return CanonicalSerialize(canonicalPrep(el, scope, c.comments))
+	b, err := CanonicalSerialize(canonicalPrep(el, scope, c.comments))
+	if err != nil {
+		return nil, err
+	}
+	return convertC14N11Characters(b), nil
 }
 
 func (c *c14N11Canonicalizer) Algorithm() spec.XMLCanonicalizationAlgorithmID {
@@ -208,14 +213,22 @@ func canonicalPrep(el *etree.Element, seenSoFar map[string]string, comments bool
 	}
 	ne.Attr = ne.Attr[:n]
 
-	if !comments {
-		c := 0
-		for c < len(ne.Child) {
-			if _, ok := ne.Child[c].(*etree.Comment); ok {
+	// Strip PIs unconditionally and comments for the no-comments variants;
+	// the C14N 1.0 and 1.1 specs drop PIs from the canonical form in all
+	// algorithm variants.
+	c := 0
+	for c < len(ne.Child) {
+		switch ne.Child[c].(type) {
+		case *etree.ProcInst:
+			ne.RemoveChildAt(c)
+		case *etree.Comment:
+			if !comments {
 				ne.RemoveChildAt(c)
 			} else {
 				c++
 			}
+		default:
+			c++
 		}
 	}
 
@@ -259,6 +272,46 @@ func sanitizeNullBytes(el *etree.Element) {
 	}
 }
 
+// convertC14N11Characters implements the C14N 1.1 "Character references"
+// rule (W3C REC, section 2.3): characters 0x01-0x08, 0x0B, 0x0C,
+// 0x0E-0x1F, 0x7F-0x84 and 0x86-0x9F must be written as numeric character
+// references in the canonical form; 0x85 (NEL) stays raw. A numeric
+// character reference decodes to the same character whether it appears in
+// element content or an attribute value, so replacing the raw UTF-8 bytes
+// after serialization produces exactly the canonical form.
+func convertC14N11Characters(b []byte) []byte {
+	var out []byte
+	for i := 0; i < len(b); {
+		r, size := utf8.DecodeRune(b[i:])
+		if needsC14N11Conversion(r) {
+			out = append(out, fmt.Sprintf("&#x%X;", r)...)
+		} else {
+			out = append(out, b[i:i+size]...)
+		}
+		i += size
+	}
+	if out == nil {
+		return b
+	}
+	return out
+}
+
+func needsC14N11Conversion(r rune) bool {
+	switch {
+	case r >= 0x01 && r <= 0x08:
+		return true
+	case r == 0x0B || r == 0x0C:
+		return true
+	case r >= 0x0E && r <= 0x1F:
+		return true
+	case r >= 0x7F && r <= 0x84:
+		return true
+	case r >= 0x86 && r <= 0x9F:
+		return true
+	}
+	return false
+}
+
 func CanonicalSerialize(el *etree.Element) ([]byte, error) {
 	doc := etree.NewDocument()
 	doc.SetRoot(el.Copy())
@@ -300,7 +353,11 @@ func CanonicalizeSignedInfo(signedInfo *etree.Element, alg spec.XMLCanonicalizat
 		comments := alg == spec.CanonicalXML11WithCommentsAlgorithmId
 		scope := make(map[string]string)
 		prepped := canonicalPrep(detached, scope, comments)
-		return CanonicalSerialize(prepped)
+		b, err := CanonicalSerialize(prepped)
+		if err != nil {
+			return nil, err
+		}
+		return convertC14N11Characters(b), nil
 
 	case spec.CanonicalXML10AlgorithmId, spec.CanonicalXML10WithCommentsAlgorithmId:
 		// Inclusive C14N 1.0: detach into namespace context to include ancestor
