@@ -3,7 +3,7 @@ package canonicalizers
 import (
 	"fmt"
 
-	"github.com/isri-pqc/xmlsig/spec"
+	"github.com/isri-pqc/go-xmlsig/spec"
 )
 
 // BuildCanonicalizerFromTransforms applies a transform chain and returns the

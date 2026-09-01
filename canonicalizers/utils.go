@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/isri-pqc/xmlsig/etreeutils"
+	"github.com/isri-pqc/go-xmlsig/etreeutils"
 	"github.com/beevik/etree"
 )
 

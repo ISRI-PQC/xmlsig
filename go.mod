@@ -1,4 +1,4 @@
-module github.com/isri-pqc/xmlsig
+module github.com/isri-pqc/go-xmlsig
 
 go 1.25
 

@@ -18,9 +18,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/isri-pqc/xmlsig"
-	"github.com/isri-pqc/xmlsig/canonicalizers"
-	c "github.com/isri-pqc/xmlsig/crypto"
+	"github.com/isri-pqc/go-xmlsig"
+	"github.com/isri-pqc/go-xmlsig/canonicalizers"
+	c "github.com/isri-pqc/go-xmlsig/crypto"
 	"github.com/beevik/etree"
 )
 
@@ -273,7 +273,10 @@ func TestAudit_ExternalRefNoResolver_FailsClosed(t *testing.T) {
 	}
 	b, mod, cert := createSignatureBuilder(t)
 	b.WithParent(doc.Root(), []string{xmlsig.SignEntireElement})
-	b.WithExternalReferences([]string{"http://example.com/external.txt"})
+	// In-memory Data: no network fetch during signing (the signer would
+	// otherwise HTTP-GET the URI). The URI stays external so validation
+	// without a resolver must still fail closed.
+	b.WithExternalRef(xmlsig.ExternalRef{URI: "http://example.com/external.txt", Data: []byte("external payload")})
 	if _, err := b.BuildSignature(mod); err != nil {
 		t.Fatalf("sign: %v", err)
 	}

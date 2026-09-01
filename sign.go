@@ -13,10 +13,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/isri-pqc/xmlsig/canonicalizers"
-	"github.com/isri-pqc/xmlsig/crypto"
-	"github.com/isri-pqc/xmlsig/etreeutils"
-	"github.com/isri-pqc/xmlsig/spec"
+	"github.com/isri-pqc/go-xmlsig/canonicalizers"
+	"github.com/isri-pqc/go-xmlsig/crypto"
+	"github.com/isri-pqc/go-xmlsig/etreeutils"
+	"github.com/isri-pqc/go-xmlsig/spec"
 	"github.com/beevik/etree"
 )
 

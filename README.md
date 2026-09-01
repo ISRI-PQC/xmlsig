@@ -33,8 +33,8 @@ import (
     "math/big"
     "time"
 
-    "github.com/isri-pqc/xmlsig"
-    "github.com/isri-pqc/xmlsig/crypto"
+    "github.com/isri-pqc/go-xmlsig"
+    "github.com/isri-pqc/go-xmlsig/crypto"
     "github.com/beevik/etree"
 )
 

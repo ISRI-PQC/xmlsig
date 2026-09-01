@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/isri-pqc/xmlsig"
-	c "github.com/isri-pqc/xmlsig/crypto"
-	"github.com/isri-pqc/xmlsig/spec"
+	"github.com/isri-pqc/go-xmlsig"
+	c "github.com/isri-pqc/go-xmlsig/crypto"
+	"github.com/isri-pqc/go-xmlsig/spec"
 	"github.com/beevik/etree"
 )
 

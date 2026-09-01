@@ -1,7 +1,7 @@
 package crypto
 
 import (
-	"github.com/isri-pqc/xmlsig/spec"
+	"github.com/isri-pqc/go-xmlsig/spec"
 )
 
 // === KEY INTERFACES TO IMPLEMENT ===

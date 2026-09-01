@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	c "github.com/isri-pqc/xmlsig/crypto"
-	"github.com/isri-pqc/xmlsig/spec"
+	c "github.com/isri-pqc/go-xmlsig/crypto"
+	"github.com/isri-pqc/go-xmlsig/spec"
 )
 
 // selfSignedCert creates a self-signed certificate for key and

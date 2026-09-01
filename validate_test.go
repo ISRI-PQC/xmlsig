@@ -6,11 +6,11 @@ import (
 	"testing"
 
 	"github.com/beevik/etree"
-	"github.com/isri-pqc/xmlsig"
-	"github.com/isri-pqc/xmlsig/canonicalizers"
-	c "github.com/isri-pqc/xmlsig/crypto"
-	"github.com/isri-pqc/xmlsig/etreeutils"
-	"github.com/isri-pqc/xmlsig/spec"
+	"github.com/isri-pqc/go-xmlsig"
+	"github.com/isri-pqc/go-xmlsig/canonicalizers"
+	c "github.com/isri-pqc/go-xmlsig/crypto"
+	"github.com/isri-pqc/go-xmlsig/etreeutils"
+	"github.com/isri-pqc/go-xmlsig/spec"
 )
 
 // signAndReparse signs the in-memory document with b (attaching the built

@@ -12,7 +12,7 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/isri-pqc/xmlsig/spec"
+	"github.com/isri-pqc/go-xmlsig/spec"
 )
 
 // Domain errors returned by standard crypto implementations.
