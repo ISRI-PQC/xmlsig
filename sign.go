@@ -25,7 +25,14 @@ func isEntireElement(id string) bool {
 	return id == "" || id == SignEntireElement
 }
 
-// Returns the signature element. If parent was set, it will have the signature appended to it in memory.
+// Returns the signature element. If parent was set, it will have the signature
+// appended to it in memory (when WithRoot is also set, the parent must be the
+// root itself).
+//
+// The returned element is the signature node of the live tree (attached to the
+// parent/root when configured); the caller owns serialization (XML declaration,
+// indentation, base64 wrapping) — the library bakes no formatting into the
+// document.
 func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSignerModule) (*etree.Element, error) {
 	xmlSignatureAlgorithmID, err := signerModule.GetXMLSignatureAlgorithmID()
 	if err != nil {
@@ -33,12 +40,23 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 	}
 
 	if len(b.parentElementIDsToSign) == 0 && len(b.objects) == 0 &&
-		len(b.externalReferenceURIs) == 0 && len(b.externalRefs) == 0 {
-		return nil, fmt.Errorf("xmldsig: no elements or objects to sign — call WithParent, WithObject, or WithExternalRef")
+		len(b.externalReferenceURIs) == 0 && len(b.externalRefs) == 0 &&
+		len(b.embeddedElements) == 0 {
+		return nil, fmt.Errorf("xmldsig: no elements or objects to sign — call WithParent, WithObject, WithExternalRef, or WithEmbeddedElement (WithRoot places the signature under a caller-supplied wrapper root)")
 	}
 
 	if len(b.parentElementIDsToSign) != 0 && b.parent == nil {
 		return nil, fmt.Errorf("xmldsig: parent element is nil — call WithParent before signing")
+	}
+
+	// WithRoot attaches (re-attaches) the signature to the wrapper root, but
+	// an enveloped reference must be digested over the element the signature
+	// actually lives in. A DIFFERENT parent element would therefore yield a
+	// document this library cannot validate — reject the combination
+	// fail-fast. Parent == root (enveloped signature inside the wrapper root)
+	// is coherent and allowed.
+	if b.root != nil && b.parent != nil && b.parent != b.root {
+		return nil, fmt.Errorf("xmldsig: WithParent and WithRoot conflict — the parent element must be the wrapper root itself; for detached signatures use WithRoot without WithParent")
 	}
 
 	// make sure parentElementsToSign are not mising
@@ -48,6 +66,25 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 			if e := b.parent.FindElement(xpath); !isEntireElement(id) && e == nil {
 				return nil, fmt.Errorf("xmldsig: parent element with %s=%q not found: %w", b.IdAttribute, id, ErrParentElementNotFound)
 			}
+		}
+	}
+
+	// Fail fast on embedded elements, before any heavy lifting. Each must be
+	// non-nil and carry the reference target's Id — on the element itself,
+	// or (RefTargetId) on a descendant of it.
+	for i := range b.embeddedElements {
+		e := b.embeddedElements[i]
+		if e.Element == nil {
+			return nil, fmt.Errorf("xmldsig: embedded element is nil — set Element before WithEmbeddedElement")
+		}
+		if e.RefTargetId != "" {
+			// The reference targets a DESCENDANT of the element; the element
+			// itself needs no Id. The descendant must exist.
+			if e.Element.FindElement(fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, e.RefTargetId)) == nil {
+				return nil, fmt.Errorf("xmldsig: embedded element does not contain a descendant with %s=%q — RefTargetId must reference an existing descendant", b.IdAttribute, e.RefTargetId)
+			}
+		} else if e.Element.SelectAttrValue(b.IdAttribute, "") == "" {
+			return nil, fmt.Errorf("xmldsig: embedded element is missing its Id attribute (%s) — set it before WithEmbeddedElement", b.IdAttribute)
 		}
 	}
 
@@ -67,7 +104,11 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 		target := "#" + b.signatureId
 		wrapped = etree.NewElement(b.Prefix + ":" + spec.SignedPropertiesTag)
 		wrapped.Space = b.Prefix
-		signedPropsId = "sp-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		if b.signedPropertiesId != "" {
+			signedPropsId = b.signedPropertiesId
+		} else {
+			signedPropsId = "sp-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		}
 		wrapped.CreateAttr(b.IdAttribute, signedPropsId)
 		for _, prop := range b.signedSignatureProperties {
 			p := prop.Copy()
@@ -82,7 +123,23 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 		Tag:   spec.SignatureTag,
 		Space: b.Prefix,
 	}
-	sig.CreateAttr("xmlns:"+b.Prefix, spec.XmlDSigNamespace)
+	if b.root == nil {
+		sig.CreateAttr("xmlns:"+b.Prefix, spec.XmlDSigNamespace)
+	} else {
+		// Namespace context in scope at the root's position, INCLUDING the
+		// root's own declarations (NSBuildParentContext alone stops at the
+		// root's parent — empty for a document root; same
+		// build-then-SubContext pattern as digestObjectReference).
+		nsCtx, err := etreeutils.NSBuildParentContext(b.root)
+		if err == nil {
+			nsCtx, err = nsCtx.SubContext(b.root)
+		}
+		if err != nil || nsCtx.GetPrefixes()[b.Prefix] != spec.XmlDSigNamespace {
+			// Prefix not bound to the XML-DSig namespace at the root — declare
+			// it on the signature (safety default).
+			sig.CreateAttr("xmlns:"+b.Prefix, spec.XmlDSigNamespace)
+		}
+	}
 	if b.signatureId != "" {
 		sig.CreateAttr(b.IdAttribute, b.signatureId)
 	}
@@ -92,65 +149,57 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 		return nil, fmt.Errorf("xmldsig: failed to construct signed info: %w", err)
 	}
 
-	// Bind SignedProperties to SignedInfo (digest + reference) BEFORE copying.
+	// Attach SignedInfo to the signature, and the signature to the parent
+	// tree (parent → sig), so that SignedProperties can be digested at its FINAL
+	// in-document location (C14N 1.1 §2.4/§4.6 document subsets: a fragment's
+	// canonical form is defined relative to the namespace context in scope at
+	// the element's position).
+	//
+	// Without SignedProperties this is exactly the historical order of
+	// operations; with SignedProperties it is the same single attachment the
+	// old temp-wiring did (and used to detach again), kept permanent.
+
+	sig.AddChild(signedInfo)
+
+	if b.parent != nil {
+		b.parent.AddChild(sig)
+	}
+	// Root-mode container placement. Attached AFTER the parent so that when
+	// both are set (and the parent is not the root), etree re-parenting leaves
+	// the signature under the root — root wins.
+	if b.root != nil {
+		b.root.AddChild(sig)
+	}
+
+	// Bind SignedProperties to SignedInfo (digest + reference). The reference
+	// must be added to signedInfo before the signedInfoToSign copy below, so
+	// its digest is computed here.
 	if wrapped != nil {
-		// The C14N 1.1 canonicalizer in this library does NOT walk parent
-		// trees to collect namespace declarations.  The validator compensates by
-		// calling CollectAllNamespacesForNonExclusiveCanonicalizer (because
-		// IsExclusive() returns false).  Mirror that enrichment so the digest
-		// matches.
-		//
-		// Steps:
-		// 1. Wire the tree: b.parent → sig → wrapped
-		// 2. Enrich wrapped with ancestor namespace declarations (mirrors
-		//    the validator's CollectAllNamespacesForNonExclusiveCanonicalizer)
-		// 3. Canonicalize — the element now carries all needed decls
-		// 4. Detach everything, leaving behind only the computed digest
-
-		// Save the original element pointer before enrichment, because
-		// CollectAllNamespacesForNonExclusiveCanonicalizer returns a NEW
-		// enriched copy — the defer must remove the ORIGINAL that was added
-		// to sig, not the enriched copy that lives nowhere near sig.
-		originalWrapped := wrapped
-
-		// Defer cleanup guarantees the DOM is restored on every return path
-		// (success, error, or panic).
-		needsCleanup := false
-		defer func() {
-			if needsCleanup {
-				sig.RemoveChild(originalWrapped)
-				if b.parent != nil {
-					b.parent.RemoveChild(sig)
-				}
-			}
-		}()
-
-		// 1. Wire the tree
-		if b.parent != nil {
-			b.parent.AddChild(sig)
-		}
+		// Attach at the FINAL in-document location, PERMANENT (no cleanup):
+		// the shared CanonicalizeInContext helper digests the element relative
+		// to the namespace context in scope here. On error in this window the
+		// caller's tree is restored (the signature and wrapper are removed).
 		sig.AddChild(wrapped)
-		needsCleanup = true
-
-		// 2. Enrich wrapped with ancestor namespace declarations
-		//    (mirrors validate.go line ~390)
-		wrapped, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(wrapped, wrapped)
-		if err != nil {
-			return nil, fmt.Errorf("xmldsig: enrich SignedProperties: %w", err)
+		restoreOnErr := func() {
+			sig.RemoveChild(wrapped)
+			if b.parent != nil {
+				b.parent.RemoveChild(sig)
+			}
+			if b.root != nil {
+				b.root.RemoveChild(sig)
+			}
 		}
 
-		// 3. Canonicalize
-		canonicalData, err := b.canonicalizer.Canonicalize(wrapped)
+		canonicalData, err := canonicalizers.CanonicalizeInContext(wrapped, b.canonicalizer)
 		if err != nil {
+			restoreOnErr()
 			return nil, fmt.Errorf("xmldsig: canonicalize SignedProperties: %w", err)
 		}
 		digestBytes, err := b.dm.GetDigestFunc(b.digestMethod)(canonicalData)
 		if err != nil {
+			restoreOnErr()
 			return nil, fmt.Errorf("xmldsig: digest SignedProperties: %w", err)
 		}
-
-		// 4. Detach everything (cleanup before re-building below)
-		needsCleanup = false // cleaned up by defer
 
 		ref := b.createNamespacedElement(signedInfo, spec.ReferenceTag)
 		ref.CreateAttr(spec.URIAttr, "#"+signedPropsId)
@@ -165,10 +214,82 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 			SetText(base64.StdEncoding.EncodeToString(digestBytes))
 	}
 
-	sig.AddChild(signedInfo)
+	// Embed caller-supplied elements and bind them with no-Transforms
+	// references (the XML-DSig pattern for signed embedded data). The element
+	// copy is placed FIRST at its FINAL in-document location — directly under
+	// ds:Signature, or inside the shared bare ds:Object — and digested there
+	// via the shared CanonicalizeInContext helper (C14N 1.1 §2.4/§4.6 document
+	// subsets). The reference carries no Transforms: per §4.3.3.2 the octet
+	// conversion of a same-document node-set defaults to Canonical XML, with
+	// the document's declared CanonicalizationMethod as the interop contract.
+	// References are appended to SignedInfo after the existing references, in
+	// registration order.
+	var embeddedObj *etree.Element
+	var embeddedUnderSig []*etree.Element
+	for i := range b.embeddedElements {
+		e := b.embeddedElements[i]
+		// COPY the element before placing it (do not mutate the caller's
+		// tree; matches WithObject / WithSignedSignatureProperties). No
+		// namespace auto-enrichment: whatever declarations are in scope at
+		// the final position is the context — the caller owns the ns layout.
+		placed := e.Element.Copy()
+		if e.InObject {
+			if embeddedObj == nil {
+				// BDOC shape: ONE shared, attribute-free ds:Object — a pure
+				// container (no Id, no attributes) that is not itself
+				// referenced.
+				embeddedObj = etree.NewElement(b.Prefix + ":" + spec.ObjectTag)
+				embeddedObj.Space = b.Prefix
+				sig.AddChild(embeddedObj)
+			}
+			embeddedObj.AddChild(placed)
+		} else {
+			// Attach early (sig is already under its parent) so the digest
+			// reflects the final in-document location; moved to the end of
+			// ds:Signature after the unsigned props below.
+			sig.AddChild(placed)
+			embeddedUnderSig = append(embeddedUnderSig, placed)
+		}
 
-	if b.parent != nil {
-		b.parent.AddChild(sig)
+		// The digest target is the placed element itself, or — when
+		// RefTargetId is set — a descendant carrying that Id (XAdES
+		// QualifyingProperties → SignedProperties pattern). Either way the
+		// target is at its FINAL in-document position here.
+		target := placed
+		if e.RefTargetId != "" {
+			t := placed.FindElement(fmt.Sprintf(".//*[@%s='%s']", b.IdAttribute, e.RefTargetId))
+			if t == nil {
+				return nil, fmt.Errorf("xmldsig: embedded element copy is missing descendant with %s=%q", b.IdAttribute, e.RefTargetId)
+			}
+			target = t
+		}
+
+		canonicalData, err := canonicalizers.CanonicalizeInContext(target, b.canonicalizer)
+		if err != nil {
+			return nil, fmt.Errorf("xmldsig: canonicalize embedded element: %w", err)
+		}
+		digestBytes, err := b.dm.GetDigestFunc(b.digestMethod)(canonicalData)
+		if err != nil {
+			return nil, fmt.Errorf("xmldsig: digest embedded element: %w", err)
+		}
+
+		ref := b.createNamespacedElement(signedInfo, spec.ReferenceTag)
+		refURI := "#"+placed.SelectAttrValue(b.IdAttribute, "")
+		if e.RefTargetId != "" {
+			refURI = "#" + e.RefTargetId
+		}
+		ref.CreateAttr(spec.URIAttr, refURI)
+		if e.Type != "" {
+			ref.CreateAttr(spec.TypeAttr, e.Type)
+		}
+		if e.RefId != "" {
+			ref.CreateAttr(spec.DefaultIdAttr, e.RefId)
+		}
+		// NO Transforms child.
+		b.createNamespacedElement(ref, spec.DigestMethodTag).
+			CreateAttr(spec.AlgorithmAttr, b.digestMethod.String())
+		b.createNamespacedElement(ref, spec.DigestValueTag).
+			SetText(base64.StdEncoding.EncodeToString(digestBytes))
 	}
 
 	// Capture and write all namespaces that are in scope for the signature
@@ -200,13 +321,34 @@ func (b *XMLSignatureBuilder) BuildSignature(signerModule crypto.XMLSignatureSig
 		sig.AddChild(objEntry.Element)
 	}
 
+	if embeddedObj != nil {
+		// Move the shared bare Object into the Objects stage: after the
+		// prepareObjects objects, before the unsigned props.
+		sig.RemoveChild(embeddedObj)
+		sig.AddChild(embeddedObj)
+	}
+
 	for _, sp := range b.unsignedSignatureProperties {
 		sig.AddChild(sp)
 	}
 
 	if wrapped != nil {
+		// wrapped was attached early so its digest reflects the final
+		// in-document location; move it to the end of ds:Signature so the
+		// serialized child order matches the historical output.
+		sig.RemoveChild(wrapped)
 		sig.AddChild(wrapped)
 	}
+
+	for _, el := range embeddedUnderSig {
+		// Embedded (InObject=false) elements were attached early so their
+		// digests reflect the final in-document location; move them to the
+		// end of ds:Signature (after the unsigned props, in registration
+		// order) — the same slot as the legacy SignedProperties wrapper.
+		sig.RemoveChild(el)
+		sig.AddChild(el)
+	}
+	b.embeddedElements = nil // consumed
 
 	return sig, nil
 }
@@ -329,7 +471,7 @@ func (b *XMLSignatureBuilder) constructObjectReferences(signedInfo *etree.Elemen
 func (b *XMLSignatureBuilder) constructExternalReferences(signedInfo *etree.Element) error {
 	// URL-based external references
 	for _, uri := range b.externalReferenceURIs {
-		ref, err := b.buildExternalReference(uri, nil)
+		ref, err := b.buildExternalReference(ExternalRef{URI: uri})
 		if err != nil {
 			return fmt.Errorf("error build external reference %s: %w", uri, err)
 		}
@@ -341,7 +483,7 @@ func (b *XMLSignatureBuilder) constructExternalReferences(signedInfo *etree.Elem
 
 	// In-memory external references
 	for _, er := range b.externalRefs {
-		ref, err := b.buildExternalReference(er.URI, er.Data)
+		ref, err := b.buildExternalReference(er)
 		if err != nil {
 			return fmt.Errorf("error building external reference %q: %w", er.URI, err)
 		}
@@ -488,7 +630,10 @@ func (b *XMLSignatureBuilder) createNamespacedElement(el *etree.Element, tag str
 	return child
 }
 
-func (b *XMLSignatureBuilder) buildExternalReference(uri string, data []byte) (*etree.Element, error) {
+func (b *XMLSignatureBuilder) buildExternalReference(er ExternalRef) (*etree.Element, error) {
+	uri := er.URI
+	data := er.Data
+
 	if data == nil {
 		u, err := url.ParseRequestURI(uri)
 		if err != nil {
@@ -523,7 +668,7 @@ func (b *XMLSignatureBuilder) buildExternalReference(uri string, data []byte) (*
 	}
 
 	// Build the spec.Reference struct (holds transform chain) and the etree element together.
-	refStruct, refElem := b.newExternalReference(uri)
+	refStruct, refElem := b.newExternalReference(uri, er.Type, er.Id, er.Raw)
 
 	// Compute the digest using the same transform chain declared in the reference.
 	digest, err := b.computeReferenceDigest(refStruct, data)
@@ -539,27 +684,39 @@ func (b *XMLSignatureBuilder) buildExternalReference(uri string, data []byte) (*
 
 // newExternalReference creates a *spec.Reference struct and a corresponding
 // *etree.Element, both populated with the builder's default canonicalization
-// and digest settings.
-func (b *XMLSignatureBuilder) newExternalReference(uri string) (*spec.Reference, *etree.Element) {
-	trans := spec.Transforms{
-		Transforms: []spec.Transform{{
-			Algorithm: string(b.canonicalizer.Algorithm()),
-		}},
-	}
+// and digest settings. When raw is true the reference declares NO Transforms
+// (identity digest per XML-DSig §4.3.3.2 / §2.1.1).
+func (b *XMLSignatureBuilder) newExternalReference(uri, typ, id string, raw bool) (*spec.Reference, *etree.Element) {
 	refStruct := &spec.Reference{
 		URI:        uri,
-		Transforms: trans,
+		Type:       typ,
+		Id:         id,
 		DigestAlgo: spec.DigestMethod{Algorithm: string(b.digestMethod)},
+	}
+	if !raw {
+		refStruct.Transforms = spec.Transforms{
+			Transforms: []spec.Transform{{
+				Algorithm: string(b.canonicalizer.Algorithm()),
+			}},
+		}
 	}
 
 	// Build the etree element.
 	refElem := etree.NewElement(spec.ReferenceTag)
 	refElem.CreateAttr(spec.URIAttr, uri)
+	if typ != "" {
+		refElem.CreateAttr(spec.TypeAttr, typ)
+	}
+	if id != "" {
+		refElem.CreateAttr(spec.DefaultIdAttr, id)
+	}
 
-	// /Reference/Transforms
-	transformsEl := b.createNamespacedElement(refElem, spec.TransformsTag)
-	b.createNamespacedElement(transformsEl, spec.TransformTag).
-		CreateAttr(spec.AlgorithmAttr, string(b.canonicalizer.Algorithm()))
+	if !raw {
+		// /Reference/Transforms
+		transformsEl := b.createNamespacedElement(refElem, spec.TransformsTag)
+		b.createNamespacedElement(transformsEl, spec.TransformTag).
+			CreateAttr(spec.AlgorithmAttr, string(b.canonicalizer.Algorithm()))
+	}
 
 	// /Reference/DigestMethod
 	b.createNamespacedElement(refElem, spec.DigestMethodTag).
@@ -574,7 +731,14 @@ func (b *XMLSignatureBuilder) newExternalReference(uri string) (*spec.Reference,
 // computeReferenceDigest parses the data as XML, applies the reference's
 // transform chain, and returns the resulting digest.  Non-XML data is
 // treated as opaque and hashed verbatim (identity canonicalisation).
+// If the reference declares NO transforms, identity applies: the raw octets
+// are digested directly without parsing or canonicalizing (XML-DSig §4.3.3.2 / §2.1.1).
 func (b *XMLSignatureBuilder) computeReferenceDigest(ref *spec.Reference, data []byte) ([]byte, error) {
+	if len(ref.Transforms.Transforms) == 0 {
+		// No transforms declared: identity — digest the raw octets directly
+		// (XML-DSig §4.3.3.2 / §2.1.1).
+		return b.dm.GetDigestFunc(b.digestMethod)(data)
+	}
 	doc := etree.NewDocument()
 	if err := doc.ReadFromBytes(data); err == nil {
 		elem := doc.Root()

@@ -303,7 +303,9 @@ func CanonicalizeSignedInfo(signedInfo *etree.Element, alg spec.XMLCanonicalizat
 		return CanonicalSerialize(prepped)
 
 	default:
-		return nil, nil
+		// A nil canonical form here would make the signature check run over
+		// an empty byte slice; fail with an explicit error instead.
+		return nil, fmt.Errorf("xmldsig: unknown canonicalization algorithm %q", string(alg))
 	}
 }
 
@@ -328,4 +330,30 @@ func CollectAllNamespacesForNonExclusiveCanonicalizer(source, target *etree.Elem
 	// Finally detatch the element in order to capture all of the namespace
 	// declarations in the scope we've constructed.
 	return etreeutils.NSDetatch(sourceNSCtx, target)
+}
+
+// CanonicalizeInContext canonicalizes an element that is attached to its FINAL
+// location in a document tree. It is the single shared flow for digesting an
+// in-document element "at its final location" (C14N 1.1 §2.4/§4.6 document
+// subsets: a fragment's canonical form is defined relative to the namespace
+// context in scope at the element's position):
+//   - non-exclusive canonicalizers (C14N 1.1, inclusive C14N 1.0) do NOT walk
+//     parent trees themselves, so the element is first enriched with the
+//     in-scope ancestor namespace declarations;
+//   - exclusive canonicalizers (exclusive C14N 1.0) walk the parent context
+//     themselves inside Canonicalize (NSBuildParentContext) and their
+//     exclusive serialization drops superfluous declarations, so no
+//     pre-enrichment is applied.
+//
+// The element must be attached to the tree before calling this.
+func CanonicalizeInContext(el *etree.Element, c Canonicalizer) ([]byte, error) {
+	target := el
+	if !c.IsExclusive() {
+		enriched, err := CollectAllNamespacesForNonExclusiveCanonicalizer(el, el)
+		if err != nil {
+			return nil, err
+		}
+		target = enriched
+	}
+	return c.Canonicalize(target)
 }

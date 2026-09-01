@@ -31,6 +31,8 @@ type DigestMethod struct {
 type Reference struct {
 	XMLName     xml.Name     `xml:"http://www.w3.org/2000/09/xmldsig# Reference"`
 	URI         string       `xml:"URI,attr"`
+	Type        string       `xml:"Type,attr"`
+	Id          string       `xml:"Id,attr"`
 	DigestValue string       `xml:"DigestValue"`
 	DigestAlgo  DigestMethod `xml:"DigestMethod"`
 	Transforms  Transforms   `xml:"Transforms"`

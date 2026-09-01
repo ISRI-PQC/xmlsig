@@ -140,6 +140,47 @@ type ObjectEntry struct {
 type ExternalRef struct {
 	URI  string
 	Data []byte
+	Type string
+	Id   string
+
+	// Raw digests the payload as raw octets: the ds:Reference carries NO
+	// Transforms element and the payload is never parsed or canonicalized,
+	// even when it is well-formed XML (XML-DSig §4.3.3.2 / §2.1.1: with no
+	// Transforms the resource's content is digested directly).
+	Raw bool
+}
+
+// EmbeddedElement couples a caller-built element with the ds:Reference that
+// binds it into SignedInfo. This is the XML-DSig pattern for signed embedded
+// data: the element is placed in the document and referenced by
+// URI="#<element Id>" with a no-Transforms reference — its digest is the
+// element's canonical form in its final namespace context (C14N 1.1 document
+// subsets), per the document's CanonicalizationMethod.
+//
+// Element must carry an Id attribute (the builder's IdAttribute); the Id is
+// the reference target and is caller-controlled (deterministic). The element
+// must carry or inherit all namespace declarations it uses at its final
+// position (e.g. a wrapper-root document declaring them on its root).
+//
+// InObject=false places the element directly under ds:Signature (last child);
+// InObject=true places it inside a shared, attribute-free ds:Object (BDOC
+// shape: the Object is a pure container — no Id, no attributes — and is not
+// itself referenced).
+type EmbeddedElement struct {
+	Element     *etree.Element
+	Type        string // optional @Type on the emitted ds:Reference
+	RefId       string // optional @Id on the emitted ds:Reference
+	InObject    bool   // false => under ds:Signature; true => inside ds:Object
+	RefTargetId string // optional: when non-empty, the emitted
+	// ds:Reference targets a DESCENDANT of Element
+	// carrying this Id (URI="#"+RefTargetId) and the
+	// digest is computed over that descendant at its
+	// final in-document position. The embedded element
+	// itself then needs no Id of its own. This is the
+	// standard XAdES 1.3.2 pattern:
+	// xades:QualifyingProperties (no Id) inside
+	// ds:Object, reference targeting the nested
+	// xades:SignedProperties.
 }
 
 // XMLSignatureBuilder constructs a complete XML Digital Signature
@@ -203,12 +244,22 @@ type XMLSignatureBuilder struct {
 	parent                 *etree.Element
 	parentElementIDsToSign []string
 
+	// Wrapper root for root-mode (detached-signature) placement: the built
+	// ds:Signature is appended under this caller-supplied container at sign
+	// time (see WithRoot). The root is a container, not a signing target.
+	root *etree.Element
+
 	objects []ObjectEntry
 
 	externalReferenceURIs       []string
 	externalRefs                []ExternalRef
 	unsignedSignatureProperties []*etree.Element
 	signedSignatureProperties   []*etree.Element
+	embeddedElements            []EmbeddedElement
+
+	// Optional deterministic Id for the ds:SignedProperties wrapper created
+	// by WithSignedSignatureProperties (default: wall-clock "sp-<UnixNano>").
+	signedPropertiesId string
 }
 
 // NewXMLSignatureBuilder initializes a builder with sensible defaults.
@@ -397,6 +448,33 @@ func (b *XMLSignatureBuilder) WithParent(parent *etree.Element, IDsToSign []stri
 	return b
 }
 
+// WithRoot places the constructed ds:Signature under the caller-supplied wrapper
+// root element (e.g. a BDOC asic:XAdESSignatures root). The root is a container,
+// NOT a signing target — no reference is created for it. The signature is
+// appended to the root at sign time, so reference digests (embedded elements,
+// in-document contexts) reflect the final document context.
+//
+// The ds:Signature element omits its own xmlns:<prefix> declaration when the
+// prefix is already bound to the XML-DSig namespace in the in-scope namespace
+// context at the root's position; otherwise the declaration is emitted.
+//
+// Multiple detached signatures under one root: create one builder per signature,
+// each WithRoot(sameRoot); signatures appear in the order their builders are run.
+// WithRoot may be combined with WithParent only when the parent IS the root
+// itself (an enveloped signature inside the wrapper root). When both are set
+// and the parent differs from the root, BuildSignature fails fast — the
+// enveloped digest targets the parent while the signature lives under the
+// root, which would yield a document no validator can verify.
+//
+// Validation: pass the wrapper root to ValidationContext.Validate (selects
+// the first matching signature) or ValidationContext.ValidateSig(root, sigId)
+// for a specific signature — the root provides the namespace context the
+// signed digests were computed against.
+func (b *XMLSignatureBuilder) WithRoot(root *etree.Element) *XMLSignatureBuilder {
+	b.root = root
+	return b
+}
+
 // WithObject embeds an XML element inside the signature as a <ds:Object> child
 // and optionally references its descendants for signing.
 //
@@ -492,18 +570,18 @@ func (b *XMLSignatureBuilder) WithUnsignedSignatureProperties(
 // WithSignedSignatureProperties attaches qualifying-signature metadata that IS
 // cryptographically bound to the signature via a <Reference> in <SignedInfo>.
 //
-// Per ETSI EN 319 102-1 (XAdES) and ETSI TS 102 221 (§5.9.2), a "qualified
-// signature" requires a <SignedProperties> element inside <SignatureProperties>
-// that contains claims such as SigningTime, SigningCertificate, and SigPolicyId.
 // This method:
 //
-//  1. Wraps the supplied <SignatureProperty> elements in a <SignedProperties>
-//     element with an auto-generated Id.
+//  1. Wraps the supplied <ds:SignatureProperty> elements in a
+//     <ds:SignedProperties> wrapper element in the ds: (XML-DSig) namespace,
+//     placed directly under <ds:Signature>, with a wall-clock auto-generated
+//     Id ("sp-<UnixNano>").
 //  2. Sets the Target attribute on each <SignatureProperty> to point to
 //     the <ds:Signature> element (using its Id).
-//  3. Injects a <Reference URI="#<signedPropsId">> into <SignedInfo>.
+//  3. Injects a <Reference URI="#<signedPropsId">> into <SignedInfo> that
+//     DECLARES the builder's canonicalization transform.
 //
-// The resulting structure mirrors the XAdES profile:
+// The resulting structure:
 //
 //	<ds:Signature Id="sig-1">
 //	  ...
@@ -513,6 +591,11 @@ func (b *XMLSignatureBuilder) WithUnsignedSignatureProperties(
 //	    </ds:SignatureProperty>
 //	  </ds:SignedProperties>
 //	</ds:Signature>
+//
+// This emitted wrapper is NOT an XAdES element — XAdES SignedProperties
+// belongs to the ETSI xades: namespace and is built by the caller — and it is
+// not part of the base XML-DSig schema. Do not treat this method as an
+// XAdES/BDOC conformance mechanism.
 //
 // # Typical Usage
 //
@@ -531,10 +614,47 @@ func (b *XMLSignatureBuilder) WithUnsignedSignatureProperties(
 // them in <ds:SignedProperties>; do NOT pass a <ds:SignedProperties> element
 // itself. Namespace prefixes on the <SignatureProperty> children are preserved
 // as-is.
+//
+// Deprecated: use WithEmbeddedElement with a caller-built element in the
+// appropriate profile namespace (e.g. xades:SignedProperties) for new code.
+// Together with WithSignatureId and WithSignedPropertiesId the output is
+// fully deterministic (no wall-clock Ids).
 func (b *XMLSignatureBuilder) WithSignedSignatureProperties(
 	props ...*etree.Element,
 ) *XMLSignatureBuilder {
 	b.signedSignatureProperties = append(b.signedSignatureProperties, props...)
+	return b
+}
+
+// WithSignedPropertiesId sets a deterministic Id for the <ds:SignedProperties>
+// wrapper created by WithSignedSignatureProperties (default: wall-clock
+// "sp-<UnixNano>"). The wrapper Id and its SignedInfo reference URI are set
+// from this value, so combined with WithSignatureId the legacy mechanism's
+// output carries no wall-clock Ids.
+func (b *XMLSignatureBuilder) WithSignedPropertiesId(id string) *XMLSignatureBuilder {
+	b.signedPropertiesId = id
+	return b
+}
+
+// WithEmbeddedElement registers a caller-built element to embed and
+// cryptographically bind into SignedInfo.
+//
+// The builder deep-COPIES the element into the signature (the caller's tree
+// is not mutated — the same copy semantics as WithObject and
+// WithSignedSignatureProperties). Multiple embedded elements are placed and
+// bound in registration order. The builder is single-use with respect to
+// embedded elements: BuildSignature consumes them (even on a late failure),
+// so a reused builder will not re-sign them. See [EmbeddedElement] for the
+// placement rules (InObject) and the Id / namespace requirements on Element.
+//
+// When RefTargetId is set, the emitted reference instead targets a
+// DESCENDANT of the element carrying that Id and the digest is computed
+// over that descendant at its final in-document position. This is the
+// standard XAdES 1.3.2 QP → SP pattern: xades:QualifyingProperties
+// (Target only, no Id) inside ds:Object, referenced via the nested
+// xades:SignedProperties' Id.
+func (b *XMLSignatureBuilder) WithEmbeddedElement(e EmbeddedElement) *XMLSignatureBuilder {
+	b.embeddedElements = append(b.embeddedElements, e)
 	return b
 }
 
@@ -555,9 +675,9 @@ func (b *XMLSignatureBuilder) WithSignedSignatureProperties(
 //
 //   - HTTP requests use a 10-second timeout with no configurability.
 //   - Redirects are followed (etree's transport uses net/http defaults).
-//   - Authentication headers, TLS client certs, and proxy configuration are
-//     not supported. For advanced scenarios, use WithExternalRef with manually
-//     fetched data.
+//   - Authentication headers, TLS client certs, and proxy configuration
+//     are not supported. For advanced scenarios, use WithExternalRef with
+//     manually fetched data.
 //
 // # Example
 //
@@ -597,4 +717,19 @@ func (b *XMLSignatureBuilder) WithExternalReferences(uris []string) *XMLSignatur
 func (b *XMLSignatureBuilder) WithExternalRef(r ExternalRef) *XMLSignatureBuilder {
 	b.externalRefs = append(b.externalRefs, r)
 	return b
+}
+
+// CanonicalizeElement canonicalizes an element of the current in-memory tree
+// (as built by BuildSignature — e.g. a ds:SignatureValue element) at its
+// in-tree location, using the builder's canonicalizer. This is the primitive
+// for two-phase signature timestamping: after signing, canonicalize the target
+// element, use the returned bytes as the TST imprint (hash them for the
+// timestamp request), append the (unsigned) timestamp element to the tree, and
+// re-serialize. Appending unsigned elements does not change the canonical form
+// of the signed regions, so the signature remains valid after re-serialization.
+//
+// el must be attached to a tree; a detached element is canonicalized with the
+// default namespace context (its own declarations only).
+func (b *XMLSignatureBuilder) CanonicalizeElement(el *etree.Element) ([]byte, error) {
+	return canonicalizers.CanonicalizeInContext(el, b.canonicalizer)
 }

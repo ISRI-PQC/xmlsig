@@ -42,6 +42,7 @@ const (
 const (
 	AlgorithmAttr  = "Algorithm"
 	URIAttr        = "URI"
+	TypeAttr       = "Type"
 	DefaultIdAttr  = "Id"
 	PrefixListAttr = "PrefixList"
 )

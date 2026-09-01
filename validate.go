@@ -87,10 +87,32 @@ func NewDefaultValidationContext(trustedCerts [][]byte, vm c.XMLSignatureVerifie
 	}
 }
 
-// Validate verifies that the passed element contains a valid enveloped signature
-// matching a currently-valid certificate in the context's CertificateStore.
-// Returns validated
+// Validate validates the signature found in el.
+//
+// el must provide the signed document's full namespace context. For documents
+// whose signatures rely on namespace declarations made on ancestor elements
+// (BDOC shape: the wrapper root declares the namespaces and the
+// ds:Signature elements carry none of their own), pass the wrapper root — a
+// bare ds:Signature element cannot reproduce the ancestor-declared context
+// that the signed digests were computed against.
+//
+// In a multi-signature wrapper, Validate selects the first signature whose
+// references target the passed element. If no reference matches, the last
+// signature found is used — but only when the passed element has no Id (it
+// cannot be targeted by a reference URI) or is itself that signature; use
+// ValidateSig to select a specific signature by its Id.
 func (ctx *ValidationContext) Validate(el *etree.Element) error {
+	return ctx.validateWith(el, "")
+}
+
+// ValidateSig validates the ds:Signature element whose Id attribute equals
+// sigId, found within el. el must be the namespace-complete context of the
+// signed document (e.g. the BDOC wrapper root) — see Validate.
+func (ctx *ValidationContext) ValidateSig(el *etree.Element, sigId string) error {
+	return ctx.validateWith(el, sigId)
+}
+
+func (ctx *ValidationContext) validateWith(el *etree.Element, sigId string) error {
 	if ctx.verifier == nil {
 		return fmt.Errorf("xmldsig: signature verifier is nil")
 	}
@@ -102,7 +124,7 @@ func (ctx *ValidationContext) Validate(el *etree.Element) error {
 	// Make a copy of the element to avoid mutating the one we were passed.
 	el = el.Copy()
 
-	sig, err := ctx.findSignature(el)
+	sig, err := ctx.findSignature(el, sigId)
 	if err != nil {
 		return fmt.Errorf("error finding signature: %w", err)
 	}
@@ -138,22 +160,20 @@ func (ctx *ValidationContext) transform(
 	return c, nil
 }
 
-func (ctx *ValidationContext) digestElement(el *etree.Element, digestAlgorithmId string, canonicalizer canonicalizers.Canonicalizer) ([]byte, error) {
-	data, err := canonicalizer.Canonicalize(el)
-	if err != nil {
-		return nil, fmt.Errorf("error canonicalizing element: %w", err)
-	}
-
-	return ctx.digester.GetDigestFunc(spec.XMLDigestAlgorithmID(digestAlgorithmId))(data)
-}
-
 // digestResolvedElement canonicalises raw bytes from ResolveExternalRef
 // (if they constitute well-formed XML) and then hashes the canonical form.
 // Non-XML data is treated as opaque and hashed verbatim.
 // Applies the full transform chain declared in the reference per XML-DSIG §4.3.3.2.
+// If the reference declares NO transforms, identity applies: the raw octets
+// are digested directly without parsing or canonicalizing (XML-DSIG §4.3.3.2 / §2.1.1).
 func (ctx *ValidationContext) digestResolvedElement(
 	raw []byte, digestAlgorithmId string, transforms []spec.Transform,
 ) ([]byte, error) {
+	if len(transforms) == 0 {
+		// No transforms declared: identity — digest the raw octets directly
+		// (XML-DSig §4.3.3.2 / §2.1.1).
+		return ctx.digester.GetDigestFunc(spec.XMLDigestAlgorithmID(digestAlgorithmId))(raw)
+	}
 	doc := etree.NewDocument()
 	if err := doc.ReadFromBytes(raw); err == nil {
 		elem := doc.Root()
@@ -286,21 +306,37 @@ references_loop:
 			}
 		}
 
+		refForTransforms := ref
+		if len(ref.Transforms.Transforms) == 0 {
+			// Same-document node-set reference with no Transforms: convert to
+			// octets using Canonical XML (XML-DSig §4.3.3.2) — the document's
+			// declared CanonicalizationMethod is the interop contract.
+			refForTransforms.Transforms = spec.Transforms{Transforms: []spec.Transform{{
+				Algorithm: sig.SignedInfo.CanonicalizationMethod.Algorithm,
+			}}}
+		}
+
 		// Perform all transformations listed in the 'SignedInfo'
 		// Basically, this means removing the 'SignedInfo' and returning canonicalizer
-		canonicalizer, err := ctx.transform(elContainingSig, &ref)
+		canonicalizer, err := ctx.transform(elContainingSig, &refForTransforms)
 		if err != nil {
 			return fmt.Errorf("error transforming element: %w", err)
 		}
 
-		if !canonicalizer.IsExclusive() {
-			elContainingSig, err = canonicalizers.CollectAllNamespacesForNonExclusiveCanonicalizer(elContainingSig, elContainingSig)
+		// Canonicalize the transformed element at its final in-document
+		// location (shared sign/verify helper: non-exclusive canonicalizers
+		// are first enriched with the in-scope ancestor namespace
+		// declarations; exclusive canonicalizers walk the parent context
+		// themselves).
+		canon, err := canonicalizers.CanonicalizeInContext(elContainingSig, canonicalizer)
+		if err != nil {
+			return fmt.Errorf("error canonicalizing element: %w", err)
 		}
 
 		digestAlgorithm := ref.DigestAlgo.Algorithm
 
 		// Digest the transformed XML and compare it to the 'DigestValue' from the 'SignedInfo'
-		digest, err := ctx.digestElement(elContainingSig, digestAlgorithm, canonicalizer)
+		digest, err := ctx.digester.GetDigestFunc(spec.XMLDigestAlgorithmID(digestAlgorithm))(canon)
 		if err != nil {
 			return fmt.Errorf("error digesting element: %w", err)
 		}
@@ -370,6 +406,17 @@ func validateShape(signatureEl *etree.Element) error {
 		return fmt.Errorf("capturing signature namespace context: %w", err)
 	}
 
+	// The caller (findSignature) has already established that this element
+	// belongs to the XML-DSig namespace. For per-signature validation
+	// Validate() operates on a detached copy, so the outer wrapper root's
+	// bindings are lost (BDOC shape: the ds prefix is declared on the
+	// wrapper root and the Signature element carries no xmlns of its own) —
+	// bind the element's own prefix to the XML-DSig namespace so the DSIG
+	// children resolve.
+	if nsCtx.Prefixes[signatureEl.Space] != spec.XmlDSigNamespace {
+		nsCtx.Prefixes[signatureEl.Space] = spec.XmlDSigNamespace
+	}
+
 	// DSIG-permitted children and their cardinality:
 	//   SignedInfo   : exactly 1
 	//   SignatureValue: exactly 1
@@ -404,19 +451,38 @@ func validateShape(signatureEl *etree.Element) error {
 	return nil
 }
 
-// findSignature searches for a Signature element referencing the passed root element.
-func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signature, error) {
+// findSignature locates the signature to validate. When sigId is non-empty,
+// exactly the signature carrying that Id is selected (ErrMissingSignature if
+// absent). Otherwise the first signature whose references target the passed
+// element is selected, falling back to the last signature found.
+func (ctx *ValidationContext) findSignature(root *etree.Element, sigId string) (*spec.Signature, error) {
 	idAttrEl := root.SelectAttr(ctx.IdAttribute)
 	idAttr := ""
 	if idAttrEl != nil {
 		idAttr = idAttrEl.Value
 	}
 
+	// When the caller passes a ds:Signature element directly (per-signature
+	// validation), Validate() operates on a detached copy: any namespace
+	// binding declared OUTSIDE the signature (e.g. the wrapper root in BDOC
+	// shape, where the Signature carries no xmlns of its own) is lost. Seed
+	// the search context with the element's own prefix bound to the XML-DSig
+	// namespace — the search target — so the element itself is found. No-op
+	// whenever the prefix is already resolvable (the common paths are
+	// unchanged).
+	searchCtx := etreeutils.DefaultNSContext
+	if root.Tag == spec.SignatureTag {
+		if _, err := searchCtx.LookupPrefix(root.Space); err != nil {
+			searchCtx = searchCtx.Copy()
+			searchCtx.Prefixes[root.Space] = spec.XmlDSigNamespace
+		}
+	}
+
 	var sig *spec.Signature
 	var lsig *spec.Signature
 
 	// Traverse the tree looking for a Signature element
-	err := etreeutils.NSFindIterate(root, spec.XmlDSigNamespace, spec.SignatureTag, func(sigCtx etreeutils.NSContext, signatureEl *etree.Element) error {
+	err := etreeutils.NSFindIterateCtx(searchCtx, root, spec.XmlDSigNamespace, spec.SignatureTag, func(sigCtx etreeutils.NSContext, signatureEl *etree.Element) error {
 		err := validateShape(signatureEl)
 		if err != nil {
 			return err
@@ -493,6 +559,16 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 
 		lsig = _sig
 
+		// Explicit selection by signature Id wins and stops the search; any
+		// reference-based match on a different signature must not halt.
+		if sigId != "" {
+			if signatureEl.SelectAttrValue(ctx.IdAttribute, "") == sigId {
+				sig = _sig
+				return etreeutils.ErrTraversalHalted
+			}
+			return nil
+		}
+
 		// Traverse references in the signature to determine whether it has at least
 		// one reference to the top level element. If so, conclude the search.
 		for _, ref := range _sig.SignedInfo.References {
@@ -513,12 +589,14 @@ func (ctx *ValidationContext) findSignature(root *etree.Element) (*spec.Signatur
 		return nil, fmt.Errorf("error finding signature: %w", err)
 	}
 
-	if sig == nil && lsig != nil {
+	if sig == nil && sigId == "" && lsig != nil {
 		// Accept the signature if:
 		//  1. The root has no Id (can't be targeted by a reference URI), or
 		//  2. The root IS the Signature itself — enveloping signatures where
 		//     references target <Object> children inside the Signature, not the
 		//     Signature element itself.
+		// An explicit sigId selection that found no match must not fall back
+		// to another signature (ErrMissingSignature below).
 		if idAttr == "" || lsig.UnderlyingElement() == root {
 			sig = lsig
 		}
